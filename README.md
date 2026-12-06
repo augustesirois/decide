@@ -6,7 +6,8 @@ compiled to Solana bytecode with [lean-svm](https://github.com/aeyakovenko/lean-
 
 > In Lean, `decide` proves a statement by computing whether it's true. Same idea here.
 
-**Status:** design and mainnet research done; the Lean model and proofs are next. Nothing is deployed yet.
+**Status:** the market model and its proofs are done (core Lean 4.36, no `sorry`). Next: the on-chain program in
+lean-svm, proven against this model. Nothing is deployed yet.
 
 ## Markets
 
@@ -33,18 +34,44 @@ pot.
 - **Anyone can settle.** The program reads the accounts itself; there's no resolver to trust.
 - **Unclaimed winnings stay claimable forever.**
 
-## What will be proven
+## What is proven
 
-1. The market always holds exactly the bets minus what has been paid out.
-2. All payouts plus the fee never exceed the pot.
-3. Winning never loses money.
-4. Each payout is exactly the formula above, and nobody claims twice.
-5. One-sided or unsettleable markets refund every bet exactly.
-6. The result is the market's rule applied to accounts that pass the owner and address checks, and nothing else.
-7. No bets after betting closes, or once a one-way result (a burn, a graduation) is already known.
-8. No admin: SOL moves only through claims, refunds and the fixed fee.
+On the Lean model of a market ([`Decide/Model.lean`](Decide/Model.lean)), for every market reachable from
+`create` by any sequence of bets, settlements, claims and fee sweeps:
 
-The compiled bytecode is tested, not proven, as with every lean-svm program today.
+| # | Promise | Theorem |
+|---|---|---|
+| 1 | The vault plus what was paid out (plus the fee, once sent) is exactly what was bet | `fully_backed` |
+| 2 | All payouts plus the fee never exceed the two pots | `payouts_add_up` |
+| 2b | A claim or the fee sweep never fails for lack of SOL | `claim_never_short`, `claim_succeeds`, `sweep_succeeds` |
+| 3 | A winner gets back at least their winning stake | `winner_gets_stake_yes`, `winner_gets_stake_no` |
+| 4 | A claim pays exactly the payout formula, and a second claim fails | `claim_pays_exactly`, `payout_yes`, `claim_once` |
+| 5 | A refund returns both stakes with no fee, and refunds add up to the pots | `refund_exact`, `refunds_total` |
+| 6 | Settling sets exactly the outcome the chain's reading gives; a one-sided market refunds | `settle_outcome`, `outcomeOf_yes`, `outcomeOf_no` |
+| 7 | No bets once the market is settled, closed, or the result is known | `bet_requires`, `not_bet_and_settle`, `no_bet_after_settle` |
+| 8 | The vault only shrinks through a claim (by that payout) or the fee sweep (by the fee) | `vault_moves` |
+| | The fee is 2% of the losing pot, and nothing on a refund | `fee_is_two_percent` |
+
+And for each market type's rule ([`Decide/Resolve.lean`](Decide/Resolve.lean)): what a YES or NO reading means
+(`readBurn_yes`, `readPrice_yes`, `readHolds_no`, `readDbc_yes`, …). Meteora graduation is exact: YES iff the
+curve finished at or before the deadline.
+
+Each theorem rests only on Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`); no `sorry`, no
+`native_decide`. Check it:
+
+```sh
+lake build
+lake env lean scripts/Axioms.lean    # the axioms behind every theorem above
+lake env lean scripts/Example.lean   # a worked market: 3 + 1 SOL on YES, 2 SOL on NO
+```
+
+In the example, the 3 SOL bettor gets 4.47 SOL, the 1 SOL bettor 1.49 SOL, the fee is 0.04 SOL, and the vault
+ends at exactly 0.
+
+What these proofs don't cover yet: the model counts in unbounded numbers, and the program that will run on chain
+isn't written. The next step is that program, in lean-svm, with u64 arithmetic and the account checks from
+[`docs/accounts.md`](docs/accounts.md), proven to behave like this model. As with every lean-svm program today,
+the compiled bytecode will be tested, not proven.
 
 ## Honest limits
 
@@ -57,6 +84,9 @@ The compiled bytecode is tested, not proven, as with every lean-svm program toda
 
 ## In this repo
 
+- [`Decide/`](Decide): the model ([`Model.lean`](Decide/Model.lean)), the rules per market type
+  ([`Resolve.lean`](Decide/Resolve.lean)), the proofs ([`Proofs.lean`](Decide/Proofs.lean)) and the sum lemmas
+  they use ([`Sum.lean`](Decide/Sum.lean)).
 - [`docs/accounts.md`](docs/accounts.md): the mainnet account layouts Decide reads (mints, token accounts, Pyth,
   pump.fun, Meteora DBC), how each is checked, and the draft instruction layout.
 - [`fixtures/`](fixtures): real mainnet accounts for the tests.
