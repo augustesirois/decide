@@ -146,6 +146,9 @@ head -c $(wc -c < build/decide.so) onchain.so | shasum -a 256 # c5a9d676…
 
 - [`app/`](app): the website (Vite, React, Tailwind, Motion). `npm i && npm run dev` in `app/`; it reads the
   chain through `/rpc`, which forwards to `RPC_URL` (the public mainnet RPC by default).
+- [`bot/`](bot): a settle bot. Anyone can settle; this one does it on time, watching Pyth around each price
+  market's deadline so it settles inside the two-minute window. It can't pick a result, since the program checks
+  the data itself.
 - [`Program.lean`](Program.lean): the on-chain program. [`Link.lean`](Link.lean): the proofs that it agrees with
   the model. [`tests/`](tests): the LiteSVM tests.
 - [`Decide/`](Decide): the model ([`Model.lean`](Decide/Model.lean)), the rules per market type

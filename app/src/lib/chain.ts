@@ -22,10 +22,13 @@ export const PYTH_SOL = new PublicKey('7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pj
 export const PRICE_WINDOW = 120
 export const PRICE_GRACE = 86400
 
-export const connection = new Connection(new URL('/rpc', window.location.origin).toString(), {
-  commitment: 'confirmed',
-  disableRetryOnRateLimit: false,
-})
+const rpc = (url: string) => new Connection(url, { commitment: 'confirmed', disableRetryOnRateLimit: false })
+
+/** The site reads through its own /rpc; the settle bot points this at its RPC with useRpc. */
+export let connection = typeof window === 'undefined' ? (null as unknown as Connection) : rpc(new URL('/rpc', window.location.origin).toString())
+export const useRpc = (url: string) => {
+  connection = rpc(url)
+}
 
 /* ---------- layouts (Program.lean) ---------- */
 
