@@ -3,7 +3,7 @@ import { useWallet } from '@solana/wallet-adapter-react'
 import { motion } from 'motion/react'
 import { Link } from 'wouter'
 import { claimIx, fetchAccounts, decodeMarket, payoutOf, quote, type Market, type Position } from '../lib/chain'
-import { usePoll, useNow, phaseOf, type MarketView } from '../lib/data'
+import { usePoll, useNow, phaseOf, settleSubject, type MarketView } from '../lib/data'
 import { fetchPositions, resolveSubject } from '../lib/chain'
 import { tokenInfo } from '../lib/tokens'
 import { sol } from '../lib/format'
@@ -27,10 +27,10 @@ export function Portfolio() {
     const keys = [...new Map(pos.map((p) => [p.market.toBase58(), p.market])).values()]
     const accs = await fetchAccounts(keys)
     const markets = keys.map((k, i) => (accs[i] ? decodeMarket(k, accs[i]!) : null)).filter((m): m is Market => !!m)
-    const subs = await fetchAccounts(markets.map((m) => m.subject))
+    const subs = await fetchAccounts(markets.map((m) => settleSubject(m)))
     const rows = await Promise.all(
       markets.map(async (m, i) => {
-        const subject = await resolveSubject(m, m.kind === 'price' ? null : subs[i])
+        const subject = await resolveSubject(m, subs[i])
         const token = subject.mint ? await tokenInfo(subject.mint.toBase58()) : null
         return { v: { m, subject, token }, positions: pos.filter((p) => p.market.equals(m.address)) }
       }),

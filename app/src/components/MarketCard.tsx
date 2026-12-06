@@ -46,7 +46,7 @@ export function MarketCard({ v, now, index }: { v: MarketView; now: number; inde
   const glow = useMotionTemplate`radial-gradient(240px circle at ${x}px ${y}px, rgb(214 243 107 / 0.10), transparent 70%)`
   const p = pct(v.m.yes, v.m.no)
   const label = v.token?.symbol ? '$' + v.token.symbol : v.m.kind === 'price' ? 'SOL' : '?'
-  const icon = v.m.kind === 'price' ? 'https://static.jup.ag/sol.png' : v.token?.icon
+  const icon = v.m.kind === 'price' ? 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png' : v.token?.icon
 
   return (
     <motion.div

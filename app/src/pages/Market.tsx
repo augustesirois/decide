@@ -5,6 +5,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useRef, useState } from 'react'
 import { Link } from 'wouter'
 import {
+  PRICE_GRACE,
+  PRICE_WINDOW,
   betIx,
   claimIx,
   newPositionIx,
@@ -14,7 +16,7 @@ import {
   sweepIx,
   type Position,
 } from '../lib/chain'
-import { phaseOf, useMarket, useNow, usePositions, type MarketView } from '../lib/data'
+import { phaseOf, settleSubject, useMarket, useNow, usePositions, type MarketView } from '../lib/data'
 import { explorer, parseSol, sol, timeLeft, units, when } from '../lib/format'
 import { KIND_LABEL, PhasePill, Question, pct } from '../components/MarketCard'
 import { Button, OddsBar, Reveal, Ticker, TokenAvatar, ease, spring } from '../components/ui'
@@ -132,6 +134,11 @@ function Facts({ v, now }: { v: MarketView; now: number }) {
     rows.push({ k: 'Balance now', v: subject.balance !== undefined ? units(subject.balance, dec) : '…' })
     rows.push({ k: 'Must keep', v: units(m.threshold, dec) })
   }
+  if (m.kind === 'price') {
+    rows.push({ k: 'SOL now', v: subject.pyth ? usd(subject.pyth.price) : '…' })
+    rows.push({ k: 'YES if above', v: usd(m.threshold) })
+    rows.push({ k: 'Checked at', v: when(m.deadline) })
+  }
   if (m.kind === 'pump' || m.kind === 'dbc') {
     rows.push({ k: 'Venue', v: m.kind === 'pump' ? 'pump.fun' : 'Meteora' })
     rows.push({ k: 'Graduated', v: subject.graduated ? 'Yes' : 'Not yet' })
@@ -141,8 +148,8 @@ function Facts({ v, now }: { v: MarketView; now: number }) {
   rows.push({
     k: 'Reads',
     v: (
-      <a href={explorer(m.subject.toBase58())} target="_blank" rel="noreferrer" className="num inline-flex items-center gap-1 transition-colors hover:text-accent">
-        {m.subject.toBase58().slice(0, 6)}…
+      <a href={explorer(settleSubject(m).toBase58())} target="_blank" rel="noreferrer" className="num inline-flex items-center gap-1 transition-colors hover:text-accent">
+        {m.kind === 'price' ? 'Pyth' : settleSubject(m).toBase58().slice(0, 6) + '…'}
         <ArrowUpRight size={12} />
       </a>
     ),
@@ -288,7 +295,7 @@ function SettlePanel({ v, onDone }: { v: MarketView; onDone: () => void }) {
     const ok = await run({
       label: 'Settling',
       done: 'Market settled',
-      build: async () => ({ ixs: result === 'refund' ? [settleIx(v.m, v.m.subject)] : [settleIx(v.m, v.m.subject), sweepIx(v.m)] }),
+      build: async () => ({ ixs: result === 'refund' ? [settleIx(v.m, settleSubject(v.m))] : [settleIx(v.m, settleSubject(v.m)), sweepIx(v.m)] }),
     })
     if (ok) onDone()
   }
@@ -323,7 +330,11 @@ function WaitingPanel({ v, now }: { v: MarketView; now: number }) {
       <p className="font-medium">Betting is closed</p>
       <p className="mt-1 text-sm text-muted">
         {v.m.kind === 'price'
-          ? 'Price markets settle from Pyth. Coming soon.'
+          ? now < v.m.deadline
+            ? `SOL's price is checked in ${timeLeft(v.m.deadline, now)}.`
+            : now < v.m.deadline + PRICE_WINDOW
+              ? 'Waiting for Pyth\'s next price.'
+              : `Pyth's price came too late. Everyone can be refunded in ${timeLeft(v.m.deadline + PRICE_GRACE, now)}.`
           : now < v.m.deadline
             ? `The result is read at the deadline, in ${timeLeft(v.m.deadline, now)}.`
             : 'Waiting for the result.'}
@@ -458,3 +469,5 @@ function MarketSkeleton() {
     </div>
   )
 }
+
+const usd = (x: bigint) => '$' + (Number(x) / 1e8).toLocaleString('en-US', { maximumFractionDigits: 2 })

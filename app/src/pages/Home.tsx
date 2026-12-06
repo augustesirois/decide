@@ -2,7 +2,8 @@ import { motion } from 'motion/react'
 import { useMemo, useState } from 'react'
 import { Link } from 'wouter'
 import { Plus } from '@phosphor-icons/react'
-import { phaseOf, useMarkets, useNow, type MarketView } from '../lib/data'
+import { useWallet } from '@solana/wallet-adapter-react'
+import { canCreate, phaseOf, useMarkets, useNow, type MarketView } from '../lib/data'
 import { CardSkeleton, MarketCard } from '../components/MarketCard'
 import { Mark, Reveal, Ticker, ease, spring } from '../components/ui'
 import { sol } from '../lib/format'
@@ -116,6 +117,7 @@ function Stat({ label, value, fmt, loading }: { label: string; value: number; fm
 }
 
 function Empty({ tab }: { tab: Tab }) {
+  const { publicKey } = useWallet()
   return (
     <motion.div
       initial={{ opacity: 0, scale: 0.98 }}
@@ -128,9 +130,9 @@ function Empty({ tab }: { tab: Tab }) {
       </motion.div>
       <div>
         <p className="font-medium">{tab === 'live' ? 'No live markets yet' : tab === 'settle' ? 'Nothing waiting to settle' : 'Nothing settled yet'}</p>
-        <p className="mt-1 text-sm text-muted">{tab === 'live' ? 'Open the first one in under a minute.' : 'Settled markets show up here.'}</p>
+        <p className="mt-1 text-sm text-muted">{tab === 'live' ? 'New markets show up here.' : 'Settled markets show up here.'}</p>
       </div>
-      {tab === 'live' && (
+      {tab === 'live' && canCreate(publicKey) && (
         <Link href="/new" className="mt-2 inline-flex h-11 items-center gap-1.5 rounded-full bg-accent px-5 text-[15px] font-medium text-on-accent transition-[filter] hover:brightness-105">
           <Plus size={16} weight="bold" /> New market
         </Link>

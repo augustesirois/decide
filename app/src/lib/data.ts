@@ -1,6 +1,8 @@
 import { PublicKey } from '@solana/web3.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  PYTH_SOL,
+  TREASURY,
   fetchAccounts,
   fetchMarket,
   fetchMarkets,
@@ -74,10 +76,10 @@ export function usePoll<T>(fn: () => Promise<T>, deps: unknown[], ms: number) {
 }
 
 async function enrich(markets: Market[]): Promise<MarketView[]> {
-  const subs = await fetchAccounts(markets.map((m) => m.subject))
+  const subs = await fetchAccounts(markets.map((m) => settleSubject(m)))
   return Promise.all(
     markets.map(async (m, i) => {
-      const subject = await resolveSubject(m, m.kind === 'price' ? null : subs[i])
+      const subject = await resolveSubject(m, subs[i])
       const token = subject.mint ? await tokenInfo(subject.mint.toBase58()) : null
       return { m, subject, token }
     }),
@@ -134,6 +136,12 @@ export function usePositions(owner: PublicKey | null, market?: PublicKey) {
   return usePoll(async (): Promise<Position[]> => (owner ? fetchPositions(owner, market) : []), [o, mk], 15_000)
 }
 
+/** Opening markets is for the treasury wallet for now (holders of the token later). */
+export const canCreate = (k: PublicKey | null) => !!k && k.equals(TREASURY)
+
+/** The account a market's settle reads. */
+export const settleSubject = (m: Market): PublicKey => (m.kind === 'price' ? PYTH_SOL : m.subject)
+
 /** The question a market asks, in parts so the ticker can be styled. */
 export function question(v: MarketView): { before: string; ticker?: string; after: string } {
   const { m, subject, token } = v
@@ -152,7 +160,7 @@ export function question(v: MarketView): { before: string; ticker?: string; afte
     case 'dbc':
       return { before: 'Will', ticker, after: 'graduate?' }
     case 'price':
-      return { before: 'SOL above', ticker: '$' + (Number(m.threshold) / 1e8).toLocaleString('en-US'), after: '?' }
+      return { before: 'Will SOL be above', ticker: '$' + (Number(m.threshold) / 1e8).toLocaleString('en-US'), after: '?' }
   }
 }
 

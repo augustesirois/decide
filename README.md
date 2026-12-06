@@ -17,7 +17,7 @@ No website yet.
 | Market | Settles from |
 |---|---|
 | Will $X's supply drop below N by T? | the mint's supply (only mints with no mint authority) |
-| SOL above $P at T? | a Pyth SOL/USD price update for time T |
+| SOL above $P at T? | a Pyth SOL/USD price published 0–120 s after T (none by T + 1 day: refund) |
 | Will wallet W still hold ≥ A of $X at T? | W's associated token account for $X |
 | Will $X graduate by T? | the pump.fun bonding curve or Meteora DBC pool of $X |
 
@@ -35,6 +35,8 @@ pot.
 - **Refunds:** if nobody bet on one side, or the data can't settle the market cleanly (for example a SOL price
   inside Pyth's confidence range), everyone gets back exactly what they bet.
 - **Anyone can settle.** The program reads the accounts itself; there's no resolver to trust.
+- **Who opens markets:** for now only the treasury wallet (enforced by the program); holders of the Decide token
+  next.
 - **Unclaimed winnings stay claimable forever.**
 
 ## What is proven
@@ -80,9 +82,9 @@ the real account bytes, and checks every account it's given (owner, size, discri
 
 | Instruction | What it does | Compute units |
 |---|---|---|
-| `create` | opens a market: type, close time, deadline (at most 366 days out), threshold, subject | 395 |
+| `create` | treasury only; opens a market: type, close time, deadline (at most 366 days out), threshold, subject | 420 |
 | `bet` | adds SOL to your YES or NO stake, only while the reading is still "wait" | 1,721 |
-| `settle` | anyone; reads the subject account and sets YES, NO or refund | 347 |
+| `settle` | anyone; reads the subject account and sets YES, NO or refund | 348 |
 | `claim` | anyone; pays a position's payout to its owner, once | 315 |
 | `sweep` | sends the 2% fee to the treasury, once | 186 |
 
@@ -93,11 +95,12 @@ The market account is its own vault: bets go into it and claims come out of it, 
 | Promise | Theorem |
 |---|---|
 | Each market type's 64-bit reader gives the same reading as the model's rule (no wrap-around, a negative Pyth price is unclear) | `burn_agrees`, `holds_agrees`, `pump_agrees`, `dbc_agrees`, `price_agrees` |
+| A price market can't wait forever: from a day after T it always settles (to a refund if no price came in time) | `readPrice_late` |
 | When `payoutOf` returns an amount, it is exactly the model's `payout` for that position: same 2% fee, same rounding | `payoutOf_agrees` |
 
 So promises 1–8 above hold for the numbers the program computes.
 
-**Tested** ([`tests/`](tests)): 58 checks in [LiteSVM](https://github.com/LiteSVM/litesvm) against real mainnet
+**Tested** ([`tests/`](tests)): 63 checks in [LiteSVM](https://github.com/LiteSVM/litesvm) against real mainnet
 accounts ($LEAN's mint and a holder's token account, a Pyth SOL/USD update, live and finished pump.fun curves,
 live and migrated Meteora DBC pools), plus 220 claims in 60 random markets that each pay exactly the model's
 formula. Run everything:
@@ -116,22 +119,25 @@ tested, not proven, and as with every lean-svm program today, so is the compiled
 | Program | `Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER` |
 | Fee treasury (set in the program) | `GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp` |
 | Upgrade authority | `GU7bRhVZc8fXKjcP45mj3h3RkfkuSsxtwZrrTvj6wHzY`, kept for now to fix early bugs; the plan is to make the program immutable |
-| sha256 of the deployed program | `62cf69fa1ea6aaf12a498a8db5fb68c29d574106949e221dbda86106dc97fcc1` |
+| sha256 of the deployed program | `c5a9d676fd556672525b3693a696f8bba34b04f1f64d9373b9eead481bc0ff05` (the first 13,352 bytes of the program account; the rest is zero padding) |
 
 lean-svm builds are byte-for-byte reproducible, so you can check the program on chain is this code:
 
 ```sh
 lake exe lean-svm build Program Program.entrypoint -o build/decide.so
 solana program dump -um Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER onchain.so
-shasum -a 256 build/decide.so onchain.so    # both 62cf69fa…
+shasum -a 256 build/decide.so                                # c5a9d676…
+head -c $(wc -c < build/decide.so) onchain.so | shasum -a 256 # c5a9d676…
 ```
 
 ## Honest limits
 
 - The program sees accounts as they are now, not as they were at T. Results that can't be undone settle the
   moment anyone shows them; the rest settle from the first settle call after T. A change in the last second or
-  two before T can be missed. SOL price markets (Pyth keeps history) and Meteora graduations (the pool records
-  when its curve finished) are exact.
+  two before T can be missed. Meteora graduations (the pool records when its curve finished) are exact.
+- SOL price markets read Pyth's sponsored SOL/USD account, which updates about once a minute and keeps no
+  history. Someone has to settle while it shows a price from the first two minutes after T; if nobody does, the
+  market refunds a day later.
 - SOL sent straight to a market account (not through `bet`) stays there.
 - In wallet-hold markets the wallet's owner controls the outcome. Only the wallet's main token account counts,
   so moving tokens anywhere else counts as not holding.
@@ -139,8 +145,7 @@ shasum -a 256 build/decide.so onchain.so    # both 62cf69fa…
 ## In this repo
 
 - [`app/`](app): the website (Vite, React, Tailwind, Motion). `npm i && npm run dev` in `app/`; it reads the
-  chain through `/rpc`, which forwards to `RPC_URL` (the public mainnet RPC by default). SOL price markets are hidden
-  there for now.
+  chain through `/rpc`, which forwards to `RPC_URL` (the public mainnet RPC by default).
 - [`Program.lean`](Program.lean): the on-chain program. [`Link.lean`](Link.lean): the proofs that it agrees with
   the model. [`tests/`](tests): the LiteSVM tests.
 - [`Decide/`](Decide): the model ([`Model.lean`](Decide/Model.lean)), the rules per market type

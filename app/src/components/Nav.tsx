@@ -1,6 +1,8 @@
 import { Plus } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
+import { useWallet } from '@solana/wallet-adapter-react'
 import { Link, useLocation } from 'wouter'
+import { canCreate } from '../lib/data'
 import { Mark, spring } from './ui'
 import { WalletButton } from './Wallet'
 
@@ -11,6 +13,7 @@ const LINKS = [
 
 export function Nav() {
   const [loc] = useLocation()
+  const { publicKey } = useWallet()
   const active = loc === '/' || loc.startsWith('/m/') ? '/' : loc
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-bg/75 backdrop-blur-xl">
@@ -30,6 +33,7 @@ export function Nav() {
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-2">
+          {canCreate(publicKey) && (
           <Link href="/new">
             <motion.span
               whileTap={{ scale: 0.96 }}
@@ -41,6 +45,7 @@ export function Nav() {
               <Plus size={18} weight="bold" />
             </span>
           </Link>
+          )}
           <WalletButton />
         </div>
       </div>

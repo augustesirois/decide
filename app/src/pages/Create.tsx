@@ -1,4 +1,4 @@
-import { Fire, HandFist, RocketLaunch, ChartLineUp, CheckCircle, WarningCircle } from '@phosphor-icons/react'
+import { Fire, HandFist, RocketLaunch, ChartLineUp, CheckCircle, WarningCircle, LockSimple } from '@phosphor-icons/react'
 import { useWallet } from '@solana/wallet-adapter-react'
 import { Keypair, PublicKey } from '@solana/web3.js'
 import { AnimatePresence, motion } from 'motion/react'
@@ -6,7 +6,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'wouter'
 import {
   PUMP,
+  PYTH_SOL,
   ata,
+  decodePyth,
   betIx,
   connection,
   createMarketIxs,
@@ -20,6 +22,7 @@ import { tokenInfo, type TokenInfo } from '../lib/tokens'
 import { compact, parseSol, short, when } from '../lib/format'
 import { Button, Dots, OddsBar, TokenAvatar, ease, spring } from '../components/ui'
 import { useTx } from '../components/TxIsland'
+import { canCreate } from '../lib/data'
 import { openWalletModal } from '../components/Wallet'
 
 type UiKind = 'burn' | 'holds' | 'grad' | 'price'
@@ -28,7 +31,7 @@ const KINDS: { id: UiKind; title: string; hint: string; icon: React.ReactNode; s
   { id: 'burn', title: 'Supply burn', hint: 'Supply drops below a number', icon: <Fire size={20} weight="duotone" /> },
   { id: 'holds', title: 'Diamond hands', hint: 'A wallet keeps its bag', icon: <HandFist size={20} weight="duotone" /> },
   { id: 'grad', title: 'Graduation', hint: 'Bonding curve completes', icon: <RocketLaunch size={20} weight="duotone" /> },
-  { id: 'price', title: 'SOL price', hint: 'Coming soon', icon: <ChartLineUp size={20} weight="duotone" />, soon: true },
+  { id: 'price', title: 'SOL price', hint: 'SOL ends above a price', icon: <ChartLineUp size={20} weight="duotone" /> },
 ]
 
 const SPANS = [
@@ -81,6 +84,20 @@ export function Create() {
   const [span, setSpan] = useState(86400)
   const [side, setSide] = useState<'yes' | 'no'>('yes')
   const [stake, setStake] = useState('0.1')
+  const [spot, setSpot] = useState<number | null>(null)
+  const [priceText, setPriceText] = useState('')
+
+  // SOL's price now, from the same Pyth account the market settles from.
+  useEffect(() => {
+    if (kind !== 'price') return
+    connection.getAccountInfo(PYTH_SOL).then((a) => {
+      const px = decodePyth(a ? new Uint8Array(a.data) : undefined)
+      if (!px) return
+      const n = Number(px.price) / 1e8
+      setSpot(n)
+      setPriceText((t) => t || String(Math.round(n)))
+    })
+  }, [kind])
 
   // Resolve the token whenever a full address is pasted.
   useEffect(() => {
@@ -150,12 +167,16 @@ export function Create() {
     if (res && kind === 'holds' && bal !== null && bal > 0n) setAmountText(compact(Number(bal) / 10 ** res.decimals))
   }, [bal, res, kind])
 
-  const threshold = res ? parseAmount(amountText, res.decimals) : null
+  const threshold = kind === 'price' ? parseUnits(priceText.replace('$', ''), 8) : res ? parseAmount(amountText, res.decimals) : null
   const deadline = Math.floor(Date.now() / 1000) + span
+  // Price markets stop taking bets before the check: half the span, at most an hour.
+  const closes = kind === 'price' ? deadline - Math.min(3600, span / 2) : deadline
+  const mayCreate = canCreate(wallet.publicKey)
   const stakeL = parseSol(stake) ?? 0n
   const ticker = res?.info?.symbol ? '$' + res.info.symbol : res ? short(res.mint.toBase58()) : '$TOKEN'
 
   const problem: string | null = (() => {
+    if (kind === 'price') return !threshold || threshold === 0n ? 'Enter a price.' : null
     if (!res) return resErr
     if (kind === 'burn') {
       if (res.mintable) return 'This token can still be minted, so its supply could go up.'
@@ -175,16 +196,20 @@ export function Create() {
     return null
   })()
 
-  const ready = !!res && !problem && !loading && (kind !== 'holds' || bal !== null)
+  const ready = mayCreate && (kind === 'price' ? !problem : !!res && !problem && !loading && (kind !== 'holds' || bal !== null))
 
   const submit = async () => {
     if (!wallet.publicKey) return openWalletModal()
-    if (!res || !ready) return
+    if (!ready) return
     const me = wallet.publicKey
     const market = Keypair.generate()
     let args: CreateArgs
     let subject: PublicKey
-    if (kind === 'burn') {
+    if (kind === 'price') {
+      args = { kind: 'price', closes, deadline, threshold: threshold!, extra: [] }
+      subject = PYTH_SOL
+    } else if (!res) return
+    else if (kind === 'burn') {
       args = { kind: 'burn', closes: deadline, deadline, threshold: threshold!, extra: [res.mint] }
       subject = res.mint
     } else if (kind === 'holds') {
@@ -241,6 +266,7 @@ export function Create() {
           </div>
         </Field>
 
+        {kind !== 'price' && (
         <Field label="Token" htmlFor="mint">
           <div className="flex items-center gap-3 rounded-[14px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
             <AnimatePresence mode="popLayout">
@@ -268,8 +294,31 @@ export function Create() {
             )}
           </AnimatePresence>
         </Field>
+        )}
 
         <AnimatePresence mode="popLayout" initial={false}>
+          {kind === 'price' && (
+            <motion.div key="p" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}>
+              <Field label="YES if SOL is above" htmlFor="price">
+                <div className="flex items-center rounded-[14px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
+                  <span className="num text-xl text-muted">$</span>
+                  <input
+                    id="price"
+                    inputMode="decimal"
+                    value={priceText}
+                    onChange={(e) => /^\d*\.?\d{0,2}$/.test(e.target.value) && setPriceText(e.target.value)}
+                    placeholder="200"
+                    className="num h-14 w-full bg-transparent pl-1 text-xl outline-none placeholder:text-dim"
+                  />
+                </div>
+                {spot !== null && (
+                  <p className="mt-2 text-sm text-muted">
+                    SOL is ${spot.toLocaleString('en-US', { maximumFractionDigits: 2 })} now. Pyth's price at the deadline decides.
+                  </p>
+                )}
+              </Field>
+            </motion.div>
+          )}
           {kind === 'holds' && (
             <motion.div key="w" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}>
               <Field label="Wallet" htmlFor="wallet">
@@ -309,7 +358,10 @@ export function Create() {
               </button>
             ))}
           </div>
-          <p className="mt-2 text-sm text-muted">{when(deadline)}</p>
+          <p className="mt-2 text-sm text-muted">
+            {when(deadline)}
+            {kind === 'price' && <span className="text-dim"> · bets close {when(closes)}</span>}
+          </p>
         </Field>
       </div>
 
@@ -317,7 +369,7 @@ export function Create() {
         <div className="rounded-[20px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line">
           <p className="text-xs text-muted">Preview</p>
           <div className="mt-4 flex items-center gap-3">
-            <TokenAvatar icon={res?.info?.icon} label={ticker} size={36} />
+            <TokenAvatar icon={kind === 'price' ? 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png' : res?.info?.icon} label={kind === 'price' ? 'SOL' : ticker} size={36} />
             <span className="text-xs text-muted">{KINDS.find((k) => k.id === kind)!.title}</span>
           </div>
           <motion.p layout className="mt-4 min-h-[3.5rem] text-xl leading-snug tracking-tight text-muted">
@@ -330,6 +382,11 @@ export function Create() {
               <>
                 Will <span className="text-text">{walletKey ? short(walletKey.toBase58()) : 'the wallet'}</span> still hold <span className="text-text">{amountText || '…'}</span>{' '}
                 <b className="font-semibold text-accent">{ticker}</b>?
+              </>
+            )}
+            {kind === 'price' && (
+              <>
+                Will <b className="font-semibold text-accent">SOL</b> be above <span className="text-text">${priceText || '…'}</span>?
               </>
             )}
             {kind === 'grad' && (
@@ -368,12 +425,12 @@ export function Create() {
           </div>
 
           <AnimatePresence mode="wait">
-            {problem && res && (
+            {problem && (res || kind === 'price') && mayCreate && (
               <motion.p key={problem} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mt-4 flex items-start gap-2 text-sm text-no">
                 <WarningCircle size={18} weight="fill" className="mt-px shrink-0" /> {problem}
               </motion.p>
             )}
-            {resErr && !res && (
+            {resErr && !res && kind !== 'price' && (
               <motion.p key="err" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mt-4 flex items-start gap-2 text-sm text-no">
                 <WarningCircle size={18} weight="fill" className="mt-px shrink-0" /> {resErr}
               </motion.p>
@@ -385,6 +442,11 @@ export function Create() {
             )}
           </AnimatePresence>
 
+          {wallet.publicKey && !mayCreate && (
+            <motion.p initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="mt-4 flex items-start gap-2 text-sm text-muted">
+              <LockSimple size={18} weight="fill" className="mt-px shrink-0 text-accent" /> Only the Decide wallet opens markets for now. Token holders are next.
+            </motion.p>
+          )}
           <Button className="mt-5 w-full" onClick={submit} busy={busy} disabled={wallet.publicKey ? !ready : false}>
             {wallet.publicKey ? 'Open market' : 'Connect to open'}
           </Button>

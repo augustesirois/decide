@@ -17,6 +17,10 @@ export const DBC = new PublicKey('dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN')
 export const ATA_PROGRAM = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL')
 export const TOKEN = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
 export const TOKEN_2022 = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
+/** Pyth's sponsored SOL/USD price account: free, updated about once a minute. */
+export const PYTH_SOL = new PublicKey('7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE')
+export const PRICE_WINDOW = 120
+export const PRICE_GRACE = 86400
 
 export const connection = new Connection(new URL('/rpc', window.location.origin).toString(), {
   commitment: 'confirmed',
@@ -138,6 +142,25 @@ export function readDbc(progress: number, finish: number, now: number, t: number
   return progress >= 1 && finish <= t ? 'yes' : t <= now ? 'no' : 'wait'
 }
 
+export function readPrice(price: bigint, conf: bigint, pub: number, p: bigint, t: number, now: number): Reading {
+  if (pub < t || t + PRICE_WINDOW < pub) return t + PRICE_GRACE <= now ? 'unclear' : 'wait'
+  if (price < 0n) return 'unclear'
+  if (p < price - conf) return 'yes'
+  if (price + conf < p) return 'no'
+  return 'unclear'
+}
+
+export interface PythPrice {
+  price: bigint
+  conf: bigint
+  pub: number
+}
+export function decodePyth(d: Uint8Array | undefined): PythPrice | null {
+  if (!d || d.length < 101 || d[40] !== 1) return null
+  const v = new DataView(d.buffer, d.byteOffset)
+  return { price: v.getBigInt64(73, true), conf: v.getBigUint64(81, true), pub: Number(v.getBigInt64(93, true)) }
+}
+
 /** What the subject account says right now, as the program would read it. */
 export function readSubject(m: Market, subj: AccountInfo<Uint8Array> | null, now: number): Reading {
   const d = subj?.data
@@ -154,8 +177,11 @@ export function readSubject(m: Market, subj: AccountInfo<Uint8Array> | null, now
       return d && d.length === 424
         ? readDbc(d[308], Number(u64(d, 344)), now, m.deadline)
         : 'wait'
-    case 'price':
-      return 'wait'
+    case 'price': {
+      const px = decodePyth(d)
+      if (!px) return now >= m.deadline + PRICE_GRACE ? 'unclear' : 'wait'
+      return readPrice(px.price, px.conf, px.pub, m.threshold, m.deadline, now)
+    }
   }
 }
 
@@ -209,6 +235,8 @@ export interface Subject {
   balance?: bigint
   /** pump: complete; dbc: migration progress >= 1 */
   graduated?: boolean
+  /** price: Pyth's latest SOL price */
+  pyth?: PythPrice | null
   reading: Reading
 }
 
@@ -227,6 +255,9 @@ export async function resolveSubject(m: Market, subj: AccountInfo<Uint8Array> | 
   }
   if (m.kind === 'dbc') {
     return { mint: d && d.length === 424 ? key(d, 136) : null, graduated: !!d && d.length === 424 && d[308] >= 1, reading }
+  }
+  if (m.kind === 'price') {
+    return { mint: null, pyth: decodePyth(d), reading }
   }
   if (m.kind === 'pump') {
     return { mint: await pumpMint(m.subject), graduated: !!d && d.length >= 49 && d[48] !== 0, reading }
@@ -411,6 +442,7 @@ const CUSTOM: Record<number, string> = {
   8: 'Pick a deadline between now and 366 days out',
   9: 'Fee already sent',
   10: 'That token can still be minted',
+  11: 'Only the Decide wallet can open markets for now',
 }
 
 export function explainError(e: unknown): string {
