@@ -6,8 +6,9 @@ compiled to Solana bytecode with [lean-svm](https://github.com/aeyakovenko/lean-
 
 > In Lean, `decide` proves a statement by computing whether it's true. Same idea here.
 
-**Status:** the market model and its proofs are done (core Lean 4.36, no `sorry`). Next: the on-chain program in
-lean-svm, proven against this model. Nothing is deployed yet.
+**Status:** the market model and its proofs are done, and so is the on-chain program
+([`Program.lean`](Program.lean), 13 KB of sBPF), proven to read markets and compute payouts exactly like the model
+and tested against real mainnet accounts. Nothing is deployed yet.
 
 ## Markets
 
@@ -61,17 +62,51 @@ Each theorem rests only on Lean's standard axioms (`propext`, `Classical.choice`
 
 ```sh
 lake build
-lake env lean scripts/Axioms.lean    # the axioms behind every theorem above
+lake env lean scripts/Axioms.lean    # the axioms behind every theorem here
 lake env lean scripts/Example.lean   # a worked market: 3 + 1 SOL on YES, 2 SOL on NO
 ```
 
 In the example, the 3 SOL bettor gets 4.47 SOL, the 1 SOL bettor 1.49 SOL, the fee is 0.04 SOL, and the vault
 ends at exactly 0.
 
-What these proofs don't cover yet: the model counts in unbounded numbers, and the program that will run on chain
-isn't written. The next step is that program, in lean-svm, with u64 arithmetic and the account checks from
-[`docs/accounts.md`](docs/accounts.md), proven to behave like this model. As with every lean-svm program today,
-the compiled bytecode will be tested, not proven.
+## The program
+
+[`Program.lean`](Program.lean) is the program that runs on chain, written in Lean against
+[lean-solana-kit](https://github.com/MidTermDev/lean-solana-kit) and compiled by lean-svm. It counts in u64, reads
+the real account bytes, and checks every account it's given (owner, size, discriminator, PDA) as described in
+[`docs/accounts.md`](docs/accounts.md).
+
+| Instruction | What it does | Compute units |
+|---|---|---|
+| `create` | opens a market: type, close time, deadline (at most 366 days out), threshold, subject | 395 |
+| `bet` | adds SOL to your YES or NO stake, only while the reading is still "wait" | 1,721 |
+| `settle` | anyone; reads the subject account and sets YES, NO or refund | 347 |
+| `claim` | anyone; pays a position's payout to its owner, once | 315 |
+| `sweep` | sends the 2% fee to the treasury, once | 186 |
+
+The market account is its own vault: bets go into it and claims come out of it, and it never drops below its rent.
+
+**Proven link to the model** ([`Link.lean`](Link.lean)):
+
+| Promise | Theorem |
+|---|---|
+| Each market type's 64-bit reader gives the same reading as the model's rule (no wrap-around, a negative Pyth price is unclear) | `burn_agrees`, `holds_agrees`, `pump_agrees`, `dbc_agrees`, `price_agrees` |
+| When `payoutOf` returns an amount, it is exactly the model's `payout` for that position: same 2% fee, same rounding | `payoutOf_agrees` |
+
+So promises 1–8 above hold for the numbers the program computes.
+
+**Tested** ([`tests/`](tests)): 58 checks in [LiteSVM](https://github.com/LiteSVM/litesvm) against real mainnet
+accounts ($LEAN's mint and a holder's token account, a Pyth SOL/USD update, live and finished pump.fun curves,
+live and migrated Meteora DBC pools), plus 220 claims in 60 random markets that each pay exactly the model's
+formula. Run everything:
+
+```sh
+./scripts/test.sh    # proofs, axioms, build/decide.so, LiteSVM tests (needs Rust)
+```
+
+**Not proven:** the instruction handlers around those pieces (account checks, transfers, state updates) are
+tested, not proven, and as with every lean-svm program today, so is the compiled bytecode. The treasury address
+in the program is a placeholder until the mainnet deploy.
 
 ## Honest limits
 
@@ -79,11 +114,14 @@ the compiled bytecode will be tested, not proven.
   moment anyone shows them; the rest settle from the first settle call after T. A change in the last second or
   two before T can be missed. SOL price markets (Pyth keeps history) and Meteora graduations (the pool records
   when its curve finished) are exact.
+- SOL sent straight to a market account (not through `bet`) stays there.
 - In wallet-hold markets the wallet's owner controls the outcome. Only the wallet's main token account counts,
   so moving tokens anywhere else counts as not holding.
 
 ## In this repo
 
+- [`Program.lean`](Program.lean): the on-chain program. [`Link.lean`](Link.lean): the proofs that it agrees with
+  the model. [`tests/`](tests): the LiteSVM tests.
 - [`Decide/`](Decide): the model ([`Model.lean`](Decide/Model.lean)), the rules per market type
   ([`Resolve.lean`](Decide/Resolve.lean)), the proofs ([`Proofs.lean`](Decide/Proofs.lean)) and the sum lemmas
   they use ([`Sum.lean`](Decide/Sum.lean)).

@@ -1,4 +1,5 @@
 import Decide
+import Link
 open Decide Market
 #print axioms fully_backed
 #print axioms payouts_add_up
@@ -31,3 +32,9 @@ open Decide Market
 #print axioms readDbc_yes
 #print axioms readDbc_no
 #print axioms read_unclear_only_price
+#print axioms Link.burn_agrees
+#print axioms Link.holds_agrees
+#print axioms Link.pump_agrees
+#print axioms Link.dbc_agrees
+#print axioms Link.price_agrees
+#print axioms Link.payoutOf_agrees
