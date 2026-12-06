@@ -65,23 +65,30 @@ theorem dbc_agrees (progress : UInt8) (finish now t : UInt64) :
 /-- Pyth's price is an i64; the program holds its 64-bit pattern. As a signed number: -/
 def signed (x : UInt64) : Int := if x.toNat < 2 ^ 63 then x.toNat else (x.toNat : Int) - 2 ^ 64
 
-/-- For any deadline at least 10 seconds below the 64-bit limit (every real one). -/
-theorem price_agrees (price conf pub p t : UInt64) (ht : t.toNat + 10 < 2 ^ 64) :
-    Program.readPrice price conf pub p t =
-      code (readPrice (signed price) conf.toNat pub.toNat p.toNat t.toNat) := by
+/-- For any deadline at least a day below the 64-bit limit (every real one: deadlines are at most 366 days out). -/
+theorem price_agrees (price conf pub p t now : UInt64) (ht : t.toNat + 86400 < 2 ^ 64) :
+    Program.readPrice price conf pub p t now =
+      code (readPrice (signed price) conf.toNat pub.toNat p.toNat t.toNat now.toNat) := by
   have hpr := price.toNat_lt_size
   have hcf := conf.toNat_lt_size
   have hp := p.toNat_lt_size
   simp only [UInt64.size] at hpr hcf hp
-  have ht10 : (t + 10).toNat = t.toNat + 10 := by rw [UInt64.toNat_add]; simp; omega
-  have hwrap : ¬ (t + 10 < t) := by rw [UInt64.lt_iff_toNat_lt, ht10]; omega
-  unfold Program.readPrice Decide.readPrice signed
-  by_cases hw : pub.toNat < t.toNat ∨ t.toNat + 10 < pub.toNat
-  · have : (pub < t || t + 10 < pub || t + 10 < t) = true := by
-      simp [UInt64.lt_iff_toNat_lt, ht10]; omega
-    simp [this, hw, code]
-  have hw' : (pub < t || t + 10 < pub || t + 10 < t) = false := by
-    simp [UInt64.lt_iff_toNat_lt, ht10]; omega
+  have hw120 : (t + Program.priceWindow).toNat = t.toNat + 120 := by
+    rw [UInt64.toNat_add]; simp [Program.priceWindow]; omega
+  have hg : (t + Program.priceGrace).toNat = t.toNat + 86400 := by
+    rw [UInt64.toNat_add]; simp [Program.priceGrace]; omega
+  unfold Program.readPrice Decide.readPrice signed Decide.priceWindow Decide.priceGrace
+  by_cases hw : pub.toNat < t.toNat ∨ t.toNat + 120 < pub.toNat
+  · have : (pub < t || t + Program.priceWindow < pub || t + Program.priceWindow < t) = true := by
+      simp [UInt64.lt_iff_toNat_lt, hw120]; omega
+    have hlate : (t + Program.priceGrace ≤ now && t ≤ t + Program.priceGrace) =
+        decide (t.toNat + 86400 ≤ now.toNat) := by
+      have h2 : t ≤ t + Program.priceGrace := by rw [UInt64.le_iff_toNat_le, hg]; omega
+      simp [UInt64.le_iff_toNat_le, hg, h2]
+    rw [ite_eq_left this, hlate]
+    by_cases hn : t.toNat + 86400 ≤ now.toNat <;> simp [hw, hn, code]
+  have hw' : (pub < t || t + Program.priceWindow < pub || t + Program.priceWindow < t) = false := by
+    simp [UInt64.lt_iff_toNat_lt, hw120]; omega
   simp only [hw', hw, Bool.false_eq_true, ite_false]
   by_cases hneg : 2 ^ 63 ≤ price.toNat
   · have h1 : price ≥ 0x8000000000000000 := by

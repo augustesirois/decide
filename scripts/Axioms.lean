@@ -25,6 +25,7 @@ open Decide Market
 #print axioms readBurn_no
 #print axioms readPrice_yes
 #print axioms readPrice_no
+#print axioms readPrice_late
 #print axioms readHolds_yes
 #print axioms readHolds_no
 #print axioms readPump_yes

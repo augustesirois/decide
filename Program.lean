@@ -92,6 +92,7 @@ abbrev errBadTimes : UInt64 := Err.custom 8
 abbrev maxSpan : UInt64 := 31622400
 abbrev errFeeSent : UInt64 := Err.custom 9
 abbrev errMintAuthority : UInt64 := Err.custom 10
+abbrev errNotCreator : UInt64 := Err.custom 11     -- this wallet can't open markets
 
 /-! ## Fixed keys (as little-endian 64-bit words) -/
 
@@ -140,10 +141,16 @@ abbrev discPyth : UInt64 := 0xcdf47e9d6323f122
 @[inline] def readDbc (progress : UInt8) (finish now t : UInt64) : UInt8 :=
   if 1 ≤ progress && finish ≤ t then rYes else if t ≤ now then rNo else rWait
 
+/-- How long after the deadline a Pyth update still counts, and after how long an unsettled price market refunds. -/
+abbrev priceWindow : UInt64 := 120
+abbrev priceGrace : UInt64 := 86400
+
 /-- `price` is Pyth's i64 (as its 64-bit pattern): a negative one is unclear. `p - conf` and `p + conf` are taken
-without wrapping. -/
-@[inline] def readPrice (price conf pub p t : UInt64) : UInt8 :=
-  if pub < t || t + 10 < pub || t + 10 < t then rWait
+without wrapping. An update from outside the window counts for nothing, until a day after `t`: then the market is
+unclear, so it refunds. -/
+@[inline] def readPrice (price conf pub p t now : UInt64) : UInt8 :=
+  if pub < t || t + priceWindow < pub || t + priceWindow < t then
+    (if t + priceGrace ≤ now && t ≤ t + priceGrace then rUnclear else rWait)
   else if price ≥ 0x8000000000000000 then rUnclear
   else if conf < price && p < price - conf then rYes
   else if price + conf ≥ price && price + conf < p then rNo
@@ -259,7 +266,7 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
     SolanaM.fail errBadSubject
 
 /-- The reading of a SOL price market from a Pyth price update. -/
-@[noinline] def readPyth (m upd : AccountView) : SolanaM UInt8 := do
+@[noinline] def readPyth (m upd : AccountView) (now : UInt64) : SolanaM UInt8 := do
   SolanaM.require (← keyIs (AccountView.ownerPtr upd) PYTH0 PYTH1 PYTH2 PYTH3) errBadSubject
   SolanaM.require ((← AccountView.dataLen upd) ≥ 101) errBadSubject
   SolanaM.require ((← AccountView.readDataU64 upd 0) == discPyth) errBadSubject
@@ -271,7 +278,7 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
   let pub ← AccountView.readDataU64 upd 93
   let p ← AccountView.readDataU64 m oThreshold
   let t ← AccountView.readDataU64 m oDeadline
-  return readPrice price conf pub p t
+  return readPrice price conf pub p t now
 
 /-! ## Instructions -/
 
@@ -281,6 +288,8 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
   let m := a0
   let creator ← next m
   SolanaM.require (← AccountView.isSigner creator) Err.missingRequiredSignature
+  -- For now only the treasury wallet opens markets (later: holders of the token too).
+  SolanaM.require (← keyIs (AccountView.keyPtr creator) TREASURY0 TREASURY1 TREASURY2 TREASURY3) errNotCreator
   SolanaM.require (← AccountView.isWritable m) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr m) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen m) == mSize) Err.invalidAccountData
@@ -393,7 +402,8 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
   checkMarket m progId
   SolanaM.require ((← AccountView.readDataU8 m oStatus) == 0) errSettled
   let kind ← AccountView.readDataU8 m oKind
-  let r ← if kind == kindPrice then readPyth m subj else readSubject m subj (← nowUnix)
+  let now ← nowUnix
+  let r ← if kind == kindPrice then readPyth m subj now else readSubject m subj now
   SolanaM.require (r != rWait) errNotSettleable
   let y ← AccountView.readDataU64 m oYes
   let n ← AccountView.readDataU64 m oNo

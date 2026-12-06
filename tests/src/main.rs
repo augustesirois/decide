@@ -144,7 +144,9 @@ impl Env {
         let ix = Instruction { program_id: self.program, data, accounts };
         let mut all: Vec<&Keypair> = vec![&self.payer];
         all.extend_from_slice(signers);
-        let tx = Transaction::new(&all, Message::new(&[ix], Some(&self.payer.pubkey())), self.svm.latest_blockhash());
+        // Signature checks are off (the treasury's key isn't here): every signer flag still comes from the message.
+        let mut tx = Transaction::new_unsigned(Message::new(&[ix], Some(&self.payer.pubkey())));
+        tx.partial_sign(&all, self.svm.latest_blockhash());
         let res = self.svm.send_transaction(tx);
         self.svm.expire_blockhash();
         match res {
@@ -169,15 +171,21 @@ impl Env {
     #[allow(clippy::too_many_arguments)]
     fn create_at(&mut self, m: Address, kind: u8, bump: u8, closes: u64, deadline: u64, threshold: u64, key: Address,
         extra: &[Address]) -> Result<u64, String> {
-        let creator = self.wallet(SOL);
+        self.create_by(treasury(), m, kind, bump, closes, deadline, threshold, key, extra)
+    }
+
+    /// `create`, signed by `creator` (only the treasury may open markets).
+    #[allow(clippy::too_many_arguments)]
+    fn create_by(&mut self, creator: Address, m: Address, kind: u8, bump: u8, closes: u64, deadline: u64, threshold: u64,
+        key: Address, extra: &[Address]) -> Result<u64, String> {
         let mut data = vec![0u8, kind, bump, 0, 0, 0, 0, 0];
         for w in [closes, deadline, threshold] {
             data.extend_from_slice(&w.to_le_bytes());
         }
         data.extend_from_slice(key.as_ref());
-        let mut accounts = vec![AccountMeta::new(m, false), AccountMeta::new_readonly(creator.pubkey(), true)];
+        let mut accounts = vec![AccountMeta::new(m, false), AccountMeta::new_readonly(creator, true)];
         accounts.extend(extra.iter().map(|a| AccountMeta::new_readonly(*a, false)));
-        self.send("create", data, accounts, &[&creator])
+        self.send("create", data, accounts, &[])
     }
 
     /// A bet from `bettor` into position `pos` (a fresh one if None). Returns the position.
@@ -244,7 +252,7 @@ impl Rng {
 fn main() {
     let so = std::env::args().nth(1).expect("usage: decide-tests <decide.so> [fixtures dir]");
     let fx = std::env::args().nth(2).unwrap_or_else(|| "fixtures".to_string());
-    let mut svm = LiteSVM::new();
+    let mut svm = LiteSVM::new().with_sigverify(false);
     let program = Address::new_unique();
     svm.add_program_from_file(program, &so).unwrap();
     let payer = Keypair::new();
@@ -269,6 +277,10 @@ fn main() {
     let n = supply - 1_000_000;
     let (m, r) = env.create(1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]);
     check("burn: create on $LEAN's mint", r.is_ok());
+    let stranger = env.wallet(SOL).pubkey();
+    let m_x = env.fresh(MARKET_LEN);
+    check("create: refused from any wallet but the treasury",
+        env.create_by(stranger, m_x, 1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]).is_err());
     check("burn: a market can't be created twice", env.create_at(m, 1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]).is_err());
     let mut with_auth = mint.account.clone();
     with_auth.data[0] = 1;
@@ -352,6 +364,27 @@ fn main() {
     };
     env.set_time(publ as i64 + 2);
     check("price: an update from before the deadline is refused", env.settle(m, pyth.address).is_err());
+    // An update 100 s after the deadline still counts; one 200 s after doesn't, until a day has passed: then refund.
+    let window_market = |env: &mut Env, t: u64| -> Address {
+        env.set_time(t as i64 - 3_600);
+        let (m, r) = env.create(2, 0, t - 60, t, 5_980_000_000, Address::default(), &[]);
+        assert!(r.is_ok(), "price create {r:?}");
+        let a = env.wallet(3 * SOL);
+        let b = env.wallet(3 * SOL);
+        assert!(env.bet(m, None, &a, 1, SOL, None).1.is_ok());
+        assert!(env.bet(m, None, &b, 2, SOL, None).1.is_ok());
+        m
+    };
+    let m = window_market(&mut env, publ - 100);
+    env.set_time(publ as i64 + 1);
+    check("price: an update 100 s after the deadline counts", env.settle(m, pyth.address).is_ok() && env.status(&m) == 1);
+    let m = window_market(&mut env, publ - 200);
+    env.set_time(publ as i64 + 1);
+    check("price: an update 200 s after the deadline doesn't", env.settle(m, pyth.address).is_err());
+    env.set_time((publ - 200) as i64 + 86_399);
+    check("price: still not a day later minus a second", env.settle(m, pyth.address).is_err());
+    env.set_time((publ - 200) as i64 + 86_400);
+    check("price: a day after the deadline, it refunds", env.settle(m, pyth.address).is_ok() && env.status(&m) == 3);
     let mut fake = pyth.account.clone();
     fake.owner = Address::new_unique();
     let fake_addr = Address::new_unique();

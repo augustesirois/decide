@@ -15,11 +15,17 @@ namespace Decide
 def readBurn (supply n now t : Nat) : Reading :=
   if supply < n then .yes else if t ≤ now then .no else .wait
 
-/-- "SOL above `p` at `t`?", from a Pyth update `price ± conf` published at `pub` (same units as `p`).
-Only an update from the 10 seconds after `t` counts; a negative price, or a threshold inside the confidence band,
-is unclear. -/
-def readPrice (price : Int) (conf pub p t : Nat) : Reading :=
-  if pub < t ∨ t + 10 < pub then .wait
+/-- How long after `t` a Pyth update still counts, in seconds. Pyth's free SOL feed updates about every minute. -/
+def priceWindow : Nat := 120
+
+/-- How long after `t` an unsettled price market can be refunded instead, in seconds. -/
+def priceGrace : Nat := 86400
+
+/-- "SOL above `p` at `t`?", from a Pyth update `price ± conf` published at `pub` (same units as `p`), read at
+`now`. Only an update from the two minutes after `t` counts; a negative price, or a threshold inside the confidence
+band, is unclear. If no such update is shown within a day of `t`, the market is unclear (everyone is refunded). -/
+def readPrice (price : Int) (conf pub p t now : Nat) : Reading :=
+  if pub < t ∨ t + priceWindow < pub then (if t + priceGrace ≤ now then .unclear else .wait)
   else if price < 0 then .unclear
   else if (p : Int) < price - conf then .yes
   else if price + conf < (p : Int) then .no
@@ -47,17 +53,27 @@ theorem readBurn_yes {s n now t} : readBurn s n now t = .yes ↔ s < n := by
 theorem readBurn_no {s n now t} : readBurn s n now t = .no ↔ n ≤ s ∧ t ≤ now := by
   unfold readBurn; by_cases h1 : s < n <;> by_cases h2 : t ≤ now <;> simp [h1, h2] <;> omega
 
-theorem readPrice_yes {price conf pub p t} :
-    readPrice price conf pub p t = .yes → t ≤ pub ∧ pub ≤ t + 10 ∧ (p : Int) < price - conf := by
+theorem readPrice_yes {price conf pub p t now} :
+    readPrice price conf pub p t now = .yes → t ≤ pub ∧ pub ≤ t + priceWindow ∧ (p : Int) < price - conf := by
   unfold readPrice
-  by_cases h1 : pub < t ∨ t + 10 < pub <;> by_cases h0 : price < 0 <;> by_cases h2 : (p : Int) < price - conf <;>
-    by_cases h3 : price + conf < (p : Int) <;> simp [h1, h0, h2, h3] <;> omega
+  by_cases h1 : pub < t ∨ t + priceWindow < pub <;> by_cases hg : t + priceGrace ≤ now <;> by_cases h0 : price < 0 <;>
+    by_cases h2 : (p : Int) < price - conf <;> by_cases h3 : price + conf < (p : Int) <;>
+    simp [h1, hg, h0, h2, h3] <;> omega
 
-theorem readPrice_no {price conf pub p t} :
-    readPrice price conf pub p t = .no → t ≤ pub ∧ pub ≤ t + 10 ∧ price + conf < (p : Int) := by
+theorem readPrice_no {price conf pub p t now} :
+    readPrice price conf pub p t now = .no → t ≤ pub ∧ pub ≤ t + priceWindow ∧ price + conf < (p : Int) := by
   unfold readPrice
-  by_cases h1 : pub < t ∨ t + 10 < pub <;> by_cases h0 : price < 0 <;> by_cases h2 : (p : Int) < price - conf <;>
-    by_cases h3 : price + conf < (p : Int) <;> simp [h1, h0, h2, h3] <;> omega
+  by_cases h1 : pub < t ∨ t + priceWindow < pub <;> by_cases hg : t + priceGrace ≤ now <;> by_cases h0 : price < 0 <;>
+    by_cases h2 : (p : Int) < price - conf <;> by_cases h3 : price + conf < (p : Int) <;>
+    simp [h1, hg, h0, h2, h3] <;> omega
+
+/-- A price market never stays stuck: a day after its deadline, any update gives a result (a refund at worst). -/
+theorem readPrice_late {price conf pub p t now} (h : t + priceGrace ≤ now) :
+    readPrice price conf pub p t now ≠ .wait := by
+  unfold readPrice
+  by_cases h1 : pub < t ∨ t + priceWindow < pub <;> by_cases h0 : price < 0 <;>
+    by_cases h2 : (p : Int) < price - conf <;> by_cases h3 : price + conf < (p : Int) <;>
+    simp [h1, h, h0, h2, h3]
 
 /-- A YES reading only comes after the deadline, with the balance still at or above the threshold. -/
 theorem readHolds_yes {bal a now t} : readHolds bal a now t = .yes ↔ t ≤ now ∧ a ≤ bal := by
