@@ -77,8 +77,9 @@ fn key_from_words(w: [u64; 4]) -> Address {
     Address::from(b)
 }
 
+/// GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp
 fn treasury() -> Address {
-    key_from_words([0x5952555341455254, 0x4c4f484543414c50, 0x4449434544524544, 0x45])
+    key_from_words([0x800fee0d6d399ae4, 0x3390d624bedc4175, 0x5de16814428a369a, 0x5303a24f1d37c140])
 }
 
 // ---------- the model's payout, in u128 ----------

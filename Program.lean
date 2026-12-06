@@ -116,11 +116,11 @@ abbrev FEED0 : UInt64 := 0xa4eb2cda6f8b0def
 abbrev FEED1 : UInt64 := 0x39dad195405da11d
 abbrev FEED2 : UInt64 := 0xbcc7c6d08e2f0d2a
 abbrev FEED3 : UInt64 := 0x6db580c2c8fa4c0f
-/-- Where the fee goes. A placeholder: set it before any mainnet deploy. -/
-abbrev TREASURY0 : UInt64 := 0x5952555341455254
-abbrev TREASURY1 : UInt64 := 0x4c4f484543414c50
-abbrev TREASURY2 : UInt64 := 0x4449434544524544
-abbrev TREASURY3 : UInt64 := 0x0000000000000045
+/-- Where the fee goes: GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp, as four little-endian words. -/
+abbrev TREASURY0 : UInt64 := 0x800fee0d6d399ae4
+abbrev TREASURY1 : UInt64 := 0x3390d624bedc4175
+abbrev TREASURY2 : UInt64 := 0x5de16814428a369a
+abbrev TREASURY3 : UInt64 := 0x5303a24f1d37c140
 
 abbrev discPump : UInt64 := 0x60acd86037f8b717
 abbrev discDbc : UInt64 := 0x5c774562d105e0d5

@@ -8,7 +8,9 @@ compiled to Solana bytecode with [lean-svm](https://github.com/aeyakovenko/lean-
 
 **Status:** the market model and its proofs are done, and so is the on-chain program
 ([`Program.lean`](Program.lean), 13 KB of sBPF), proven to read markets and compute payouts exactly like the model
-and tested against real mainnet accounts. Nothing is deployed yet.
+and tested against real mainnet accounts. **Live on Solana mainnet:**
+[`Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER`](https://explorer.solana.com/address/Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER).
+No website yet.
 
 ## Markets
 
@@ -105,8 +107,24 @@ formula. Run everything:
 ```
 
 **Not proven:** the instruction handlers around those pieces (account checks, transfers, state updates) are
-tested, not proven, and as with every lean-svm program today, so is the compiled bytecode. The treasury address
-in the program is a placeholder until the mainnet deploy.
+tested, not proven, and as with every lean-svm program today, so is the compiled bytecode.
+
+## On mainnet
+
+| | |
+|---|---|
+| Program | `Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER` |
+| Fee treasury (set in the program) | `GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp` |
+| Upgrade authority | `GU7bRhVZc8fXKjcP45mj3h3RkfkuSsxtwZrrTvj6wHzY`, kept for now to fix early bugs; the plan is to make the program immutable |
+| sha256 of the deployed program | `62cf69fa1ea6aaf12a498a8db5fb68c29d574106949e221dbda86106dc97fcc1` |
+
+lean-svm builds are byte-for-byte reproducible, so you can check the program on chain is this code:
+
+```sh
+lake exe lean-svm build Program Program.entrypoint -o build/decide.so
+solana program dump -um Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER onchain.so
+shasum -a 256 build/decide.so onchain.so    # both 62cf69fa…
+```
 
 ## Honest limits
 
