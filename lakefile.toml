@@ -1,0 +1,7 @@
+name = "decide"
+version = "0.1.0"
+defaultTargets = ["Decide"]
+
+# The model and its proofs are core Lean: no dependencies.
+[[lean_lib]]
+name = "Decide"
