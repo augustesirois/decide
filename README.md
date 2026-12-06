@@ -138,6 +138,9 @@ shasum -a 256 build/decide.so onchain.so    # both 62cf69fa…
 
 ## In this repo
 
+- [`app/`](app): the website (Vite, React, Tailwind, Motion). `npm i && npm run dev` in `app/`; it reads the
+  chain through `/rpc`, which forwards to `RPC_URL` (the public mainnet RPC by default). SOL price markets are hidden
+  there for now.
 - [`Program.lean`](Program.lean): the on-chain program. [`Link.lean`](Link.lean): the proofs that it agrees with
   the model. [`tests/`](tests): the LiteSVM tests.
 - [`Decide/`](Decide): the model ([`Model.lean`](Decide/Model.lean)), the rules per market type

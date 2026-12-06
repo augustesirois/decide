@@ -1,0 +1,427 @@
+import {
+  Connection,
+  PublicKey,
+  SystemProgram,
+  TransactionInstruction,
+  type AccountInfo,
+  type Keypair,
+} from '@solana/web3.js'
+import { Buffer } from 'buffer'
+
+/* ---------- addresses ---------- */
+
+export const PROGRAM_ID = new PublicKey('Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER')
+export const TREASURY = new PublicKey('GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp')
+export const PUMP = new PublicKey('6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P')
+export const DBC = new PublicKey('dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN')
+export const ATA_PROGRAM = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL')
+export const TOKEN = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
+export const TOKEN_2022 = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
+
+export const connection = new Connection(new URL('/rpc', window.location.origin).toString(), {
+  commitment: 'confirmed',
+  disableRetryOnRateLimit: false,
+})
+
+/* ---------- layouts (Program.lean) ---------- */
+
+export const MARKET_SIZE = 160
+export const POSITION_SIZE = 96
+const MAGIC_MARKET = 0x4b4d454449434544n
+const MAGIC_POSITION = 0x5350454449434544n
+
+export type Kind = 'burn' | 'price' | 'holds' | 'pump' | 'dbc'
+const KIND_BY_CODE: Record<number, Kind> = { 1: 'burn', 2: 'price', 3: 'holds', 4: 'pump', 5: 'dbc' }
+export const KIND_CODE: Record<Kind, number> = { burn: 1, price: 2, holds: 3, pump: 4, dbc: 5 }
+
+export type Status = 'open' | 'yes' | 'no' | 'refund'
+const STATUS_BY_CODE: Status[] = ['open', 'yes', 'no', 'refund']
+
+export type Reading = 'wait' | 'yes' | 'no' | 'unclear'
+
+export interface Market {
+  address: PublicKey
+  kind: Kind
+  status: Status
+  swept: boolean
+  closes: number
+  deadline: number
+  subject: PublicKey
+  aux: PublicKey
+  threshold: bigint
+  yes: bigint
+  no: bigint
+  paid: bigint
+  lamports: number
+}
+
+export interface Position {
+  address: PublicKey
+  market: PublicKey
+  owner: PublicKey
+  yes: bigint
+  no: bigint
+  claimed: boolean
+}
+
+const u64 = (d: Uint8Array, o: number) => new DataView(d.buffer, d.byteOffset).getBigUint64(o, true)
+const key = (d: Uint8Array, o: number) => new PublicKey(d.slice(o, o + 32))
+
+export function decodeMarket(address: PublicKey, a: AccountInfo<Uint8Array>): Market | null {
+  const d = a.data
+  if (d.length !== MARKET_SIZE || u64(d, 0) !== MAGIC_MARKET || !a.owner.equals(PROGRAM_ID)) return null
+  const kind = KIND_BY_CODE[d[8]]
+  if (!kind) return null
+  return {
+    address,
+    kind,
+    status: STATUS_BY_CODE[d[9]] ?? 'open',
+    swept: d[10] !== 0,
+    closes: Number(u64(d, 16)),
+    deadline: Number(u64(d, 24)),
+    subject: key(d, 32),
+    aux: key(d, 64),
+    threshold: u64(d, 96),
+    yes: u64(d, 104),
+    no: u64(d, 112),
+    paid: u64(d, 120),
+    lamports: a.lamports,
+  }
+}
+
+export function decodePosition(address: PublicKey, a: AccountInfo<Uint8Array>): Position | null {
+  const d = a.data
+  if (d.length !== POSITION_SIZE || u64(d, 0) !== MAGIC_POSITION || !a.owner.equals(PROGRAM_ID)) return null
+  return {
+    address,
+    market: key(d, 8),
+    owner: key(d, 40),
+    yes: u64(d, 72),
+    no: u64(d, 80),
+    claimed: d[88] !== 0,
+  }
+}
+
+/* ---------- payouts (the model's formula, in exact integers) ---------- */
+
+export const feeOf = (losing: bigint) => (losing * 200n) / 10000n
+
+export function payoutOf(m: Pick<Market, 'status' | 'yes' | 'no'>, p: Pick<Position, 'yes' | 'no'>): bigint {
+  if (m.status === 'yes') return m.yes === 0n ? 0n : p.yes + (p.yes * (m.no - feeOf(m.no))) / m.yes
+  if (m.status === 'no') return m.no === 0n ? 0n : p.no + (p.no * (m.yes - feeOf(m.yes))) / m.no
+  if (m.status === 'refund') return p.yes + p.no
+  return 0n
+}
+
+/** What `amount` more on `side` would pay if that side wins, with the pots as they are now. */
+export function quote(m: Pick<Market, 'yes' | 'no'>, side: 'yes' | 'no', amount: bigint, already = 0n): bigint {
+  const mine = already + amount
+  const win = (side === 'yes' ? m.yes : m.no) + amount
+  const lose = side === 'yes' ? m.no : m.yes
+  if (win === 0n) return 0n
+  return mine + (mine * (lose - feeOf(lose))) / win
+}
+
+/* ---------- readers (Program.lean's, mirrored) ---------- */
+
+export function readBurn(supply: bigint, n: bigint, now: number, t: number): Reading {
+  return supply < n ? 'yes' : t <= now ? 'no' : 'wait'
+}
+export function readHolds(bal: bigint, a: bigint, now: number, t: number): Reading {
+  if (now < t) return bal < a ? 'no' : 'wait'
+  return a <= bal ? 'yes' : 'no'
+}
+export function readPump(complete: boolean, now: number, t: number): Reading {
+  return complete ? 'yes' : t <= now ? 'no' : 'wait'
+}
+export function readDbc(progress: number, finish: number, now: number, t: number): Reading {
+  return progress >= 1 && finish <= t ? 'yes' : t <= now ? 'no' : 'wait'
+}
+
+/** What the subject account says right now, as the program would read it. */
+export function readSubject(m: Market, subj: AccountInfo<Uint8Array> | null, now: number): Reading {
+  const d = subj?.data
+  switch (m.kind) {
+    case 'burn':
+      return d && d.length >= 82 ? readBurn(u64(d, 36), m.threshold, now, m.deadline) : 'wait'
+    case 'holds': {
+      const bal = d && d.length >= 165 ? u64(d, 64) : 0n
+      return readHolds(bal, m.threshold, now, m.deadline)
+    }
+    case 'pump':
+      return d && d.length >= 49 ? readPump(d[48] !== 0, now, m.deadline) : 'wait'
+    case 'dbc':
+      return d && d.length === 424
+        ? readDbc(d[308], Number(u64(d, 344)), now, m.deadline)
+        : 'wait'
+    case 'price':
+      return 'wait'
+  }
+}
+
+/* ---------- fetching ---------- */
+
+export async function fetchMarkets(): Promise<Market[]> {
+  const rows = await connection.getProgramAccounts(PROGRAM_ID, {
+    filters: [{ dataSize: MARKET_SIZE }],
+  })
+  return rows
+    .map((r) => decodeMarket(r.pubkey, { ...r.account, data: new Uint8Array(r.account.data) }))
+    .filter((m): m is Market => m !== null)
+}
+
+export async function fetchMarket(address: PublicKey): Promise<Market | null> {
+  const a = await connection.getAccountInfo(address)
+  return a ? decodeMarket(address, { ...a, data: new Uint8Array(a.data) }) : null
+}
+
+export async function fetchPositions(owner: PublicKey, market?: PublicKey): Promise<Position[]> {
+  const filters: Parameters<Connection['getProgramAccounts']>[1] = {
+    filters: [
+      { dataSize: POSITION_SIZE },
+      { memcmp: { offset: 40, bytes: owner.toBase58() } },
+      ...(market ? [{ memcmp: { offset: 8, bytes: market.toBase58() } }] : []),
+    ],
+  }
+  const rows = await connection.getProgramAccounts(PROGRAM_ID, filters)
+  return rows
+    .map((r) => decodePosition(r.pubkey, { ...r.account, data: new Uint8Array(r.account.data) }))
+    .filter((p): p is Position => p !== null)
+}
+
+export async function fetchAccounts(keys: PublicKey[]): Promise<(AccountInfo<Uint8Array> | null)[]> {
+  const out: (AccountInfo<Uint8Array> | null)[] = []
+  for (let i = 0; i < keys.length; i += 100) {
+    const part = await connection.getMultipleAccountsInfo(keys.slice(i, i + 100))
+    out.push(...part.map((a) => (a ? { ...a, data: new Uint8Array(a.data) } : null)))
+  }
+  return out
+}
+
+/* ---------- subjects: which token a market is about ---------- */
+
+export interface Subject {
+  mint: PublicKey | null
+  wallet?: PublicKey
+  decimals?: number
+  supply?: bigint
+  /** holds: the wallet's balance now */
+  balance?: bigint
+  /** pump: complete; dbc: migration progress >= 1 */
+  graduated?: boolean
+  reading: Reading
+}
+
+/** Resolves the token behind a market's subject account. */
+export async function resolveSubject(m: Market, subj: AccountInfo<Uint8Array> | null): Promise<Subject> {
+  const now = Math.floor(Date.now() / 1000)
+  const reading = readSubject(m, subj, now)
+  const d = subj?.data
+  if (m.kind === 'burn') {
+    return { mint: m.subject, decimals: d?.[44], supply: d ? u64(d, 36) : undefined, reading }
+  }
+  if (m.kind === 'holds') {
+    if (!d || d.length < 165) return { mint: null, balance: 0n, reading }
+    const mint = key(d, 0)
+    return { mint, wallet: key(d, 32), balance: u64(d, 64), decimals: await decimalsOf(mint), reading }
+  }
+  if (m.kind === 'dbc') {
+    return { mint: d && d.length === 424 ? key(d, 136) : null, graduated: !!d && d.length === 424 && d[308] >= 1, reading }
+  }
+  if (m.kind === 'pump') {
+    return { mint: await pumpMint(m.subject), graduated: !!d && d.length >= 49 && d[48] !== 0, reading }
+  }
+  return { mint: null, reading }
+}
+
+const decimalsCache = new Map<string, number>()
+export async function decimalsOf(mint: PublicKey): Promise<number | undefined> {
+  const k = mint.toBase58()
+  if (decimalsCache.has(k)) return decimalsCache.get(k)
+  const a = await connection.getAccountInfo(mint)
+  if (!a || a.data.length < 82) return undefined
+  decimalsCache.set(k, a.data[44])
+  return a.data[44]
+}
+
+/** The mint a pump.fun curve holds: the curve's own token account says it. */
+async function pumpMint(curve: PublicKey): Promise<PublicKey | null> {
+  const k = 'pump-mint:' + curve.toBase58()
+  const cached = localStorage.getItem(k)
+  if (cached) return new PublicKey(cached)
+  for (const programId of [TOKEN_2022, TOKEN]) {
+    const r = await connection.getTokenAccountsByOwner(curve, { programId })
+    const acc = r.value.find((v) => v.pubkey.equals(ata(curve, programId, new PublicKey(v.account.data.slice(0, 32)))[0]))
+    const first = acc ?? r.value[0]
+    if (first) {
+      const mint = new PublicKey(first.account.data.slice(0, 32))
+      localStorage.setItem(k, mint.toBase58())
+      return mint
+    }
+  }
+  return null
+}
+
+/* ---------- PDAs ---------- */
+
+export const ata = (wallet: PublicKey, tokenProgram: PublicKey, mint: PublicKey) =>
+  PublicKey.findProgramAddressSync([wallet.toBytes(), tokenProgram.toBytes(), mint.toBytes()], ATA_PROGRAM)
+
+export const pumpCurve = (mint: PublicKey) =>
+  PublicKey.findProgramAddressSync([new TextEncoder().encode('bonding-curve'), mint.toBytes()], PUMP)
+
+/** The Meteora DBC pool whose base token is `mint`, if there is one. */
+export async function findDbcPool(mint: PublicKey): Promise<PublicKey | null> {
+  const rows = await connection.getProgramAccounts(DBC, {
+    dataSlice: { offset: 0, length: 0 },
+    filters: [{ dataSize: 424 }, { memcmp: { offset: 136, bytes: mint.toBase58() } }],
+  })
+  return rows[0]?.pubkey ?? null
+}
+
+/* ---------- instructions ---------- */
+
+function le64(n: bigint | number): Uint8Array {
+  const b = new Uint8Array(8)
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true)
+  return b
+}
+
+export interface CreateArgs {
+  kind: Kind
+  closes: number
+  deadline: number
+  threshold: bigint
+  /** holds: the wallet; pump: the mint */
+  key?: PublicKey
+  bump?: number
+  /** burn: [mint]; holds: [ata, mint]; pump: [curve]; dbc: [pool]; price: [] */
+  extra: PublicKey[]
+}
+
+export async function createMarketIxs(creator: PublicKey, market: Keypair, a: CreateArgs) {
+  const rent = await connection.getMinimumBalanceForRentExemption(MARKET_SIZE)
+  const data = new Uint8Array(64)
+  data[0] = 0
+  data[1] = KIND_CODE[a.kind]
+  data[2] = a.bump ?? 0
+  data.set(le64(a.closes), 8)
+  data.set(le64(a.deadline), 16)
+  data.set(le64(a.threshold), 24)
+  if (a.key) data.set(a.key.toBytes(), 32)
+  return [
+    SystemProgram.createAccount({
+      fromPubkey: creator,
+      newAccountPubkey: market.publicKey,
+      lamports: rent,
+      space: MARKET_SIZE,
+      programId: PROGRAM_ID,
+    }),
+    new TransactionInstruction({
+      programId: PROGRAM_ID,
+      keys: [
+        { pubkey: market.publicKey, isSigner: true, isWritable: true },
+        { pubkey: creator, isSigner: true, isWritable: true },
+        ...a.extra.map((pubkey) => ({ pubkey, isSigner: false, isWritable: false })),
+      ],
+      data: Buffer.from(data),
+    }),
+  ]
+}
+
+export async function newPositionIx(bettor: PublicKey, position: Keypair) {
+  const rent = await connection.getMinimumBalanceForRentExemption(POSITION_SIZE)
+  return SystemProgram.createAccount({
+    fromPubkey: bettor,
+    newAccountPubkey: position.publicKey,
+    lamports: rent,
+    space: POSITION_SIZE,
+    programId: PROGRAM_ID,
+  })
+}
+
+export function betIx(
+  m: Pick<Market, 'address' | 'kind' | 'subject'>,
+  position: PublicKey,
+  bettor: PublicKey,
+  side: 'yes' | 'no',
+  amount: bigint,
+) {
+  const data = new Uint8Array(16)
+  data[0] = 1
+  data[1] = side === 'yes' ? 1 : 2
+  data.set(le64(amount), 8)
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: m.address, isSigner: false, isWritable: true },
+      { pubkey: position, isSigner: false, isWritable: true },
+      { pubkey: bettor, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ...(m.kind === 'price' ? [] : [{ pubkey: m.subject, isSigner: false, isWritable: false }]),
+    ],
+    data: Buffer.from(data),
+  })
+}
+
+export function settleIx(m: Pick<Market, 'address'>, subject: PublicKey) {
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: m.address, isSigner: false, isWritable: true },
+      { pubkey: subject, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([2]),
+  })
+}
+
+export function claimIx(m: Pick<Market, 'address'>, position: PublicKey, owner: PublicKey) {
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: m.address, isSigner: false, isWritable: true },
+      { pubkey: position, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from([3]),
+  })
+}
+
+export function sweepIx(m: Pick<Market, 'address'>) {
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: m.address, isSigner: false, isWritable: true },
+      { pubkey: TREASURY, isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from([4]),
+  })
+}
+
+/* ---------- errors ---------- */
+
+const CUSTOM: Record<number, string> = {
+  1: 'Betting is closed',
+  2: 'Nothing to settle yet',
+  3: 'Already settled',
+  4: 'Not settled yet',
+  5: 'Already claimed',
+  6: 'Nothing to claim',
+  7: 'That account isn’t the one this market reads',
+  8: 'Pick a deadline between now and 366 days out',
+  9: 'Fee already sent',
+  10: 'That token can still be minted',
+}
+
+export function explainError(e: unknown): string {
+  const s = e instanceof Error ? e.message : String(e)
+  if (/rejected|declined|cancel/i.test(s)) return 'Cancelled in wallet'
+  const m = s.match(/custom program error: 0x([0-9a-f]+)/i) ?? s.match(/"Custom":(\d+)/)
+  if (m) {
+    const n = m[0].includes('0x') ? parseInt(m[1], 16) : Number(m[1])
+    if (CUSTOM[n]) return CUSTOM[n]
+  }
+  if (/insufficient (funds|lamports)/i.test(s) || /0x1\b/.test(s)) return 'Not enough SOL'
+  if (/blockhash/i.test(s)) return 'Took too long, try again'
+  return s.length > 90 ? s.slice(0, 90) + '…' : s
+}
