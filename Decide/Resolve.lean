@@ -16,9 +16,11 @@ def readBurn (supply n now t : Nat) : Reading :=
   if supply < n then .yes else if t ≤ now then .no else .wait
 
 /-- "SOL above `p` at `t`?", from a Pyth update `price ± conf` published at `pub` (same units as `p`).
-Only an update from the 10 seconds after `t` counts; a threshold inside the confidence band is unclear. -/
+Only an update from the 10 seconds after `t` counts; a negative price, or a threshold inside the confidence band,
+is unclear. -/
 def readPrice (price : Int) (conf pub p t : Nat) : Reading :=
   if pub < t ∨ t + 10 < pub then .wait
+  else if price < 0 then .unclear
   else if (p : Int) < price - conf then .yes
   else if price + conf < (p : Int) then .no
   else .unclear
@@ -48,14 +50,14 @@ theorem readBurn_no {s n now t} : readBurn s n now t = .no ↔ n ≤ s ∧ t ≤
 theorem readPrice_yes {price conf pub p t} :
     readPrice price conf pub p t = .yes → t ≤ pub ∧ pub ≤ t + 10 ∧ (p : Int) < price - conf := by
   unfold readPrice
-  by_cases h1 : pub < t ∨ t + 10 < pub <;> by_cases h2 : (p : Int) < price - conf <;>
-    by_cases h3 : price + conf < (p : Int) <;> simp [h1, h2, h3] <;> omega
+  by_cases h1 : pub < t ∨ t + 10 < pub <;> by_cases h0 : price < 0 <;> by_cases h2 : (p : Int) < price - conf <;>
+    by_cases h3 : price + conf < (p : Int) <;> simp [h1, h0, h2, h3] <;> omega
 
 theorem readPrice_no {price conf pub p t} :
     readPrice price conf pub p t = .no → t ≤ pub ∧ pub ≤ t + 10 ∧ price + conf < (p : Int) := by
   unfold readPrice
-  by_cases h1 : pub < t ∨ t + 10 < pub <;> by_cases h2 : (p : Int) < price - conf <;>
-    by_cases h3 : price + conf < (p : Int) <;> simp [h1, h2, h3] <;> omega
+  by_cases h1 : pub < t ∨ t + 10 < pub <;> by_cases h0 : price < 0 <;> by_cases h2 : (p : Int) < price - conf <;>
+    by_cases h3 : price + conf < (p : Int) <;> simp [h1, h0, h2, h3] <;> omega
 
 /-- A YES reading only comes after the deadline, with the balance still at or above the threshold. -/
 theorem readHolds_yes {bal a now t} : readHolds bal a now t = .yes ↔ t ≤ now ∧ a ≤ bal := by
