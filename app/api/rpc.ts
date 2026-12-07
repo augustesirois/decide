@@ -6,7 +6,7 @@ const ALLOWED = new Set([
   'getAccountInfo', 'getMultipleAccounts', 'getProgramAccounts', 'getLatestBlockhash', 'getSignatureStatuses',
   'getMinimumBalanceForRentExemption', 'getBalance', 'sendTransaction', 'simulateTransaction',
   'getTokenAccountsByOwner', 'getSlot', 'getBlockHeight', 'getFeeForMessage', 'getRecentPrioritizationFees',
-  'getEpochInfo', 'getGenesisHash', 'getVersion', 'isBlockhashValid',
+  'getEpochInfo', 'getGenesisHash', 'getVersion', 'isBlockhashValid', 'getSignaturesForAddress', 'getTransaction',
 ])
 
 export default async function handler(req: Request): Promise<Response> {

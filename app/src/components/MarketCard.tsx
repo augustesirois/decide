@@ -39,7 +39,7 @@ export function Question({ v, className = '' }: { v: MarketView; className?: str
   )
 }
 
-const SOL_ICON = 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png'
+export const SOL_ICON = 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png'
 
 /** One market as a row of the markets table. Stacks on small screens. */
 export function MarketRow({ v, now, index }: { v: MarketView; now: number; index: number }) {

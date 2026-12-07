@@ -87,7 +87,7 @@ async function enrich(markets: Market[]): Promise<MarketView[]> {
 }
 
 /* Dev only (?demo): real subject accounts with made-up pots, to look at the UI before markets exist. */
-const DEMO = import.meta.env.DEV && new URLSearchParams(location.search).has('demo')
+export const DEMO = import.meta.env.DEV && new URLSearchParams(location.search).has('demo')
 function demoMarkets(): Market[] {
   const now = Math.floor(Date.now() / 1000)
   const mk = (seed: number, kind: Market['kind'], subject: string, threshold: bigint, yes: number, no: number, dl: number, status: Market['status'] = 'open'): Market => ({
@@ -111,6 +111,7 @@ function demoMarkets(): Market[] {
     mk(3, 'dbc', 'JCfBBiozpnVcGJsvmwSoS56M639TpFMsGp8reMLbvqrZ', 0n, 1.5, 1.1, 40 * 60),
     mk(4, 'pump', 'G47HyyLActDKyJAbBRjFTzE17XURdYWLLzGzStiSvaHM', 0n, 4, 2.5, 86400),
     mk(5, 'burn', 'B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111', 999_000_000_000_000n, 6, 2, -3600, 'yes'),
+    { ...mk(6, 'price', '7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE', 6_500_000_000n, 5.5, 8.2, 6 * 3600), closes: now + 5 * 3600 },
   ]
 }
 

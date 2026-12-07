@@ -18,9 +18,10 @@ import {
 } from '../lib/chain'
 import { phaseOf, settleSubject, useMarket, useNow, usePositions, type MarketView } from '../lib/data'
 import { explorer, parseSol, sol, timeLeft, units, when } from '../lib/format'
-import { KIND_LABEL, PhasePill, Question, pct } from '../components/MarketCard'
+import { KIND_LABEL, PhasePill, Question, SOL_ICON, pct } from '../components/MarketCard'
 import { Button, OddsBar, Reveal, Ticker, TokenAvatar, ease, spring } from '../components/ui'
 import { useTx } from '../components/TxIsland'
+import { MarketCharts } from '../components/MarketCharts'
 import { openWalletModal, useBalance } from '../components/Wallet'
 
 export function MarketPage({ address }: { address: string }) {
@@ -46,7 +47,8 @@ export function MarketPage({ address }: { address: string }) {
   }
   const phase = phaseOf(v.m, v.subject.reading, now)
   const p = pct(v.m.yes, v.m.no)
-  const label = v.token?.symbol ? '$' + v.token.symbol : '?'
+  const isSol = v.m.kind === 'price'
+  const label = isSol ? 'SOL' : v.token?.symbol ? '$' + v.token.symbol : '?'
 
   return (
     <div className="pt-8">
@@ -58,9 +60,9 @@ export function MarketPage({ address }: { address: string }) {
         <div className="min-w-0 lg:col-start-1 lg:row-start-1">
           <Reveal>
             <div className="flex flex-wrap items-center gap-3">
-              <TokenAvatar icon={v.token?.icon} label={label} size={44} />
+              <TokenAvatar icon={isSol ? SOL_ICON : v.token?.icon} label={label} size={44} />
               <div className="flex flex-col">
-                <span className="text-sm font-medium">{v.token?.name ?? label}</span>
+                <span className="text-sm font-medium">{isSol ? 'Solana' : (v.token?.name ?? label)}</span>
                 <span className="text-xs text-muted">{KIND_LABEL[v.m.kind]}</span>
               </div>
               <span className="ml-auto">
@@ -94,6 +96,10 @@ export function MarketPage({ address }: { address: string }) {
               <span className="num text-muted">{sol(v.m.yes)} SOL</span>
               <span className="num text-muted">{sol(v.m.no)} SOL</span>
             </div>
+          </Reveal>
+
+          <Reveal delay={0.12} className="mt-10">
+            <MarketCharts v={v} now={now} />
           </Reveal>
 
         </div>
