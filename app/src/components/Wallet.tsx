@@ -35,7 +35,7 @@ export function WalletButton() {
   if (!publicKey)
     return (
       <>
-        <Button variant="ghost" className="h-10 px-4" onClick={() => setOpen(true)}>
+        <Button variant="ghost" className="h-9 rounded-[10px] px-4 text-sm" onClick={() => setOpen(true)}>
           Connect
         </Button>
         <WalletModal open={open} onClose={() => setOpen(false)} />
@@ -51,9 +51,9 @@ export function WalletButton() {
           e.stopPropagation()
           setMenu((m) => !m)
         }}
-        className="flex h-10 items-center gap-2.5 rounded-full bg-surface-2 pl-1.5 pr-4 text-sm transition-colors hover:bg-line-strong"
+        className="btn-white flex h-9 items-center gap-2 rounded-[10px] pl-1.5 pr-3.5 text-sm"
       >
-        <span className="size-7 rounded-full" style={{ background: gradientFor(a) }} />
+        <span className="size-6 rounded-full" style={{ background: gradientFor(a) }} />
         <span className="num hidden text-muted sm:inline">{bal.data !== undefined ? sol(bal.data) + ' SOL' : ''}</span>
         <span className="num">{short(a)}</span>
       </motion.button>
@@ -65,7 +65,7 @@ export function WalletButton() {
             exit={{ opacity: 0, y: -6, scale: 0.97 }}
             transition={spring}
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-12 z-40 w-56 origin-top-right rounded-[20px] bg-surface p-1.5 shadow-[var(--shadow)] ring-1 ring-line"
+            className="absolute right-0 top-12 z-40 w-56 origin-top-right rounded-[16px] bg-surface p-1.5 shadow-[var(--shadow)] ring-1 ring-line"
           >
             <MenuItem
               onClick={() => {
@@ -95,7 +95,7 @@ export function WalletButton() {
 }
 
 function MenuItem({ children, onClick, href }: { children: React.ReactNode; onClick?: () => void; href?: string }) {
-  const cls = 'flex w-full items-center gap-2.5 rounded-full px-3.5 py-2.5 text-left text-sm text-muted transition-colors hover:bg-surface-2 hover:text-text'
+  const cls = 'flex w-full items-center gap-2.5 rounded-[10px] px-3.5 py-2.5 text-left text-sm text-muted transition-colors hover:bg-surface-2 hover:text-text'
   return href ? (
     <a className={cls} href={href} target="_blank" rel="noreferrer">
       {children}
@@ -145,7 +145,7 @@ export function WalletModal({ open, onClose }: { open: boolean; onClose: () => v
             exit={{ y: 24, scale: 0.96, opacity: 0 }}
             transition={spring}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-[20px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line"
+            className="w-full max-w-sm rounded-[16px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line"
             role="dialog"
             aria-label="Connect a wallet"
           >
@@ -180,7 +180,7 @@ export function WalletModal({ open, onClose }: { open: boolean; onClose: () => v
                       setPicked(w.adapter.name)
                       select(w.adapter.name)
                     }}
-                    className="flex items-center gap-3 rounded-full bg-surface-2 p-2 pr-4 text-left transition-colors hover:bg-line-strong"
+                    className="btn-white flex items-center gap-3 rounded-[12px] p-2 pr-4 text-left"
                   >
                     <img src={w.adapter.icon} alt="" className="size-9 rounded-full" />
                     <span className="flex-1 font-medium">{w.adapter.name}</span>

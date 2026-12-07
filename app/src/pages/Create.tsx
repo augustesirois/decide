@@ -254,7 +254,7 @@ export function Create() {
                 whileTap={k.soon ? undefined : { scale: 0.97 }}
                 disabled={k.soon}
                 onClick={() => setKind(k.id)}
-                className={`relative flex flex-col items-start gap-3 rounded-[20px] p-4 text-left ring-1 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${kind === k.id ? 'bg-surface ring-accent' : 'bg-surface ring-line hover:ring-line-strong'}`}
+                className={`relative flex flex-col items-start gap-3 rounded-[16px] p-4 text-left ring-1 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${kind === k.id ? 'bg-surface ring-accent' : 'bg-surface ring-line hover:ring-line-strong'}`}
               >
                 <span className={kind === k.id ? 'text-accent' : 'text-muted'}>{k.icon}</span>
                 <span>
@@ -268,7 +268,7 @@ export function Create() {
 
         {kind !== 'price' && (
         <Field label="Token" htmlFor="mint">
-          <div className="flex items-center gap-3 rounded-[14px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
+          <div className="flex items-center gap-3 rounded-[12px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
             <AnimatePresence mode="popLayout">
               {res && (
                 <motion.span initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} transition={spring}>
@@ -300,7 +300,7 @@ export function Create() {
           {kind === 'price' && (
             <motion.div key="p" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}>
               <Field label="YES if SOL is above" htmlFor="price">
-                <div className="flex items-center rounded-[14px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
+                <div className="flex items-center rounded-[12px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
                   <span className="num text-xl text-muted">$</span>
                   <input
                     id="price"
@@ -328,7 +328,7 @@ export function Create() {
                   onChange={(e) => setWalletText(e.target.value)}
                   placeholder="The wallet that must keep holding"
                   spellCheck={false}
-                  className="num h-14 w-full rounded-[14px] bg-surface px-4 text-[15px] outline-none ring-1 ring-line transition-shadow placeholder:font-sans placeholder:text-dim focus:ring-line-strong"
+                  className="num h-14 w-full rounded-[12px] bg-surface px-4 text-[15px] outline-none ring-1 ring-line transition-shadow placeholder:font-sans placeholder:text-dim focus:ring-line-strong"
                 />
                 {res && bal !== null && <p className="mt-2 text-sm text-muted">Holds {compact(Number(bal) / 10 ** res.decimals)} now. Moving tokens anywhere counts as selling.</p>}
               </Field>
@@ -342,7 +342,7 @@ export function Create() {
                   value={amountText}
                   onChange={(e) => setAmountText(e.target.value)}
                   placeholder={kind === 'burn' ? '990M' : '10M'}
-                  className="num h-14 w-full rounded-[14px] bg-surface px-4 text-xl outline-none ring-1 ring-line transition-shadow placeholder:text-dim focus:ring-line-strong"
+                  className="num h-14 w-full rounded-[12px] bg-surface px-4 text-xl outline-none ring-1 ring-line transition-shadow placeholder:text-dim focus:ring-line-strong"
                 />
               </Field>
             </motion.div>
@@ -353,7 +353,7 @@ export function Create() {
           <div className="flex flex-wrap gap-2">
             {SPANS.map((s) => (
               <button key={s.label} onClick={() => setSpan(s.s)} className="relative h-10 rounded-full px-4 text-sm">
-                {span === s.s && <motion.span layoutId="span" className="absolute inset-0 rounded-full bg-accent" transition={spring} />}
+                {span === s.s && <motion.span layoutId="span" className="btn-ink absolute inset-0 rounded-full" transition={spring} />}
                 <span className={`num relative ${span === s.s ? 'text-on-accent' : 'text-muted hover:text-text'}`}>{s.label}</span>
               </button>
             ))}
@@ -366,7 +366,7 @@ export function Create() {
       </div>
 
       <div className="lg:sticky lg:top-24 lg:self-start">
-        <div className="rounded-[20px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line">
+        <div className="rounded-[16px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line">
           <p className="text-xs text-muted">Preview</p>
           <div className="mt-4 flex items-center gap-3">
             <TokenAvatar icon={kind === 'price' ? 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png' : res?.info?.icon} label={kind === 'price' ? 'SOL' : ticker} size={36} />
@@ -403,15 +403,15 @@ export function Create() {
           <div className="mt-6 border-t border-line pt-5">
             <p className="text-xs text-muted">Your opening bet (optional)</p>
             <div className="mt-3 flex items-center gap-2">
-              <div className="grid grid-cols-2 gap-1 rounded-full bg-surface-2 p-1">
+              <div className="grid grid-cols-2 gap-1 rounded-[12px] bg-surface-2 p-1 ring-1 ring-line">
                 {(['yes', 'no'] as const).map((s) => (
-                  <button key={s} onClick={() => setSide(s)} className="relative h-9 w-14 rounded-full text-sm font-medium">
-                    {side === s && <motion.span layoutId="open-side" className={`absolute inset-0 rounded-full ${s === 'yes' ? 'bg-yes' : 'bg-no'}`} transition={spring} />}
-                    <span className={`relative ${side === s ? (s === 'yes' ? 'text-[#06140d]' : 'text-[#1a0609]') : 'text-muted'}`}>{s.toUpperCase()}</span>
+                  <button key={s} onClick={() => setSide(s)} className="relative h-9 w-14 rounded-[9px] text-sm font-medium">
+                    {side === s && <motion.span layoutId="open-side" className={`absolute inset-0 rounded-[9px] ${s === 'yes' ? 'btn-yes' : 'btn-no'}`} transition={spring} />}
+                    <span className={`relative ${side === s ? 'text-white' : 'text-muted'}`}>{s.toUpperCase()}</span>
                   </button>
                 ))}
               </div>
-              <div className="flex flex-1 items-center rounded-[14px] bg-surface-2 px-3">
+              <div className="flex flex-1 items-center rounded-[12px] bg-surface-2 px-3">
                 <input
                   inputMode="decimal"
                   value={stake}

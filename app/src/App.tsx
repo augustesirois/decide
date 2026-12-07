@@ -17,8 +17,6 @@ export default function App() {
       <WalletProvider wallets={[]} autoConnect>
         <MotionConfig reducedMotion="user">
           <TxProvider>
-            <div className="halo" />
-            <div className="grain" />
             <div className="relative z-10 flex min-h-[100dvh] flex-col">
               <Nav />
               <Pages />

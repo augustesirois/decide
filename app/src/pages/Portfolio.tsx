@@ -65,7 +65,7 @@ export function Portfolio() {
       <Reveal>
         <h1 className="text-[34px] font-semibold tracking-[-0.03em] md:text-[44px]">Portfolio</h1>
       </Reveal>
-      <Reveal delay={0.06} className="mt-8 grid gap-px overflow-hidden rounded-[20px] bg-line ring-1 ring-line sm:grid-cols-[1fr_1fr_auto]">
+      <Reveal delay={0.06} className="mt-8 grid gap-px overflow-hidden rounded-[16px] bg-line ring-1 ring-line sm:grid-cols-[1fr_1fr_auto]">
         <div className="bg-surface p-5">
           <p className="text-xs text-muted">In open markets</p>
           <Ticker value={Number(staked) / 1e9} format={(n) => sol(BigInt(Math.round(n * 1e9)), 4) + ' SOL'} className="mt-1.5 block text-2xl" />
@@ -83,9 +83,9 @@ export function Portfolio() {
 
       <div className="mt-10 flex flex-col gap-2">
         {!data &&
-          Array.from({ length: 3 }, (_, i) => <div key={i} className="skeleton h-20 rounded-[20px]" />)}
+          Array.from({ length: 3 }, (_, i) => <div key={i} className="skeleton h-20 rounded-[16px]" />)}
         {data && data.length === 0 && (
-          <div className="rounded-[20px] border border-dashed border-line-strong py-16 text-center">
+          <div className="rounded-[16px] border border-dashed border-line-strong py-16 text-center">
             <p className="font-medium">No bets yet</p>
             <Link href="/" className="mt-1 inline-block text-sm text-muted underline underline-offset-4 hover:text-text">
               Browse markets
@@ -102,7 +102,7 @@ export function Portfolio() {
             <motion.div key={r.v.m.address.toBase58()} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.04 }}>
               <Link
                 href={`/m/${r.v.m.address.toBase58()}`}
-                className="flex flex-wrap items-center gap-4 rounded-[20px] bg-surface p-4 ring-1 ring-line transition-colors hover:ring-line-strong sm:flex-nowrap"
+                className="flex flex-wrap items-center gap-4 rounded-[16px] bg-surface p-4 ring-1 ring-line transition-colors hover:ring-line-strong sm:flex-nowrap"
               >
                 <TokenAvatar icon={r.v.token?.icon} label={label} size={36} />
                 <Question v={r.v} className="min-w-0 flex-1 truncate text-[15px] text-muted" />

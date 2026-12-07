@@ -1,4 +1,4 @@
-import { motion, useMotionTemplate, useMotionValue, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { Link } from 'wouter'
 import type { MarketView, Phase } from '../lib/data'
 import { phaseOf, question } from '../lib/data'
@@ -39,72 +39,62 @@ export function Question({ v, className = '' }: { v: MarketView; className?: str
   )
 }
 
-export function MarketCard({ v, now, index }: { v: MarketView; now: number; index: number }) {
+const SOL_ICON = 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png'
+
+/** One market as a row of the markets table. Stacks on small screens. */
+export function MarketRow({ v, now, index }: { v: MarketView; now: number; index: number }) {
   const reduce = useReducedMotion()
-  const x = useMotionValue(-200)
-  const y = useMotionValue(-200)
-  const glow = useMotionTemplate`radial-gradient(240px circle at ${x}px ${y}px, rgb(214 243 107 / 0.10), transparent 70%)`
-  const p = pct(v.m.yes, v.m.no)
+  const p = Math.round(pct(v.m.yes, v.m.no))
   const label = v.token?.symbol ? '$' + v.token.symbol : v.m.kind === 'price' ? 'SOL' : '?'
-  const icon = v.m.kind === 'price' ? 'https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png' : v.token?.icon
+  const icon = v.m.kind === 'price' ? SOL_ICON : v.token?.icon
+  const phase = phaseOf(v.m, v.subject.reading, now)
+  const cta = phase === 'live' ? 'Bet' : phase === 'settle' ? 'Settle' : 'View'
 
   return (
     <motion.div
-      initial={reduce ? false : { opacity: 0, y: 16 }}
+      initial={reduce ? false : { opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ ...spring, delay: Math.min(index, 8) * 0.04 }}
-      whileHover={reduce ? undefined : { y: -3 }}
-      onPointerMove={(e) => {
-        const r = e.currentTarget.getBoundingClientRect()
-        x.set(e.clientX - r.left)
-        y.set(e.clientY - r.top)
-      }}
-      onPointerLeave={() => {
-        x.set(-200)
-        y.set(-200)
-      }}
-      className="group relative"
+      transition={{ ...spring, delay: Math.min(index, 10) * 0.035 }}
+      className="border-t border-line first:border-t-0"
     >
       <Link
         href={`/m/${v.m.address.toBase58()}`}
-        className="relative flex h-full flex-col gap-5 overflow-hidden rounded-[20px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line transition-[box-shadow] duration-300 group-hover:ring-line-strong"
+        className="group grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-3 px-4 py-4 transition-colors hover:bg-surface-2/60 sm:px-5 md:grid-cols-[minmax(0,1fr)_170px_100px_130px_64px]"
       >
-        <motion.span aria-hidden className="pointer-events-none absolute inset-0" style={{ background: glow }} />
-        <div className="relative flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <TokenAvatar icon={icon} label={label} size={36} />
-          <span className="text-xs text-muted">{KIND_LABEL[v.m.kind]}</span>
-          <span className="ml-auto">
-            <PhasePill v={v} now={now} />
-          </span>
-        </div>
-        <Question v={v} className="relative min-h-[3.25rem] text-[17px] leading-snug text-muted" />
-        <div className="relative mt-auto flex flex-col gap-2.5">
-          <div className="flex items-baseline justify-between text-sm">
-            <span className="num text-yes">YES {Math.round(p)}%</span>
-            <span className="num text-no">{100 - Math.round(p)}% NO</span>
-          </div>
-          <OddsBar yes={v.m.yes} no={v.m.no} />
-          <div className="flex items-center justify-between pt-1 text-xs text-dim">
-            <span className="num">{sol(v.m.yes + v.m.no)} SOL in the pot</span>
+          <div className="min-w-0">
+            <Question v={v} className="block truncate text-[15px] text-text" />
+            <span className="mt-0.5 block text-xs text-dim">{KIND_LABEL[v.m.kind]}</span>
           </div>
         </div>
+        <span className="btn-white inline-flex h-8 w-16 items-center justify-center rounded-[8px] text-sm md:order-last">{cta}</span>
+        <div className="col-span-2 flex flex-col gap-1.5 md:col-span-1">
+          <div className="flex justify-between text-xs">
+            <span className="num text-yes">YES {p}%</span>
+            <span className="num text-no">{100 - p}% NO</span>
+          </div>
+          <OddsBar yes={v.m.yes} no={v.m.no} height={4} />
+        </div>
+        <span className="num text-sm text-muted md:text-right md:text-text">{sol(v.m.yes + v.m.no)} SOL</span>
+        <span className="justify-self-end md:justify-self-end">
+          <PhasePill v={v} now={now} />
+        </span>
       </Link>
     </motion.div>
   )
 }
 
-export function CardSkeleton() {
+export function RowSkeleton() {
   return (
-    <div className="flex flex-col gap-5 rounded-[20px] bg-surface p-5 ring-1 ring-line">
-      <div className="flex items-center gap-3">
-        <div className="skeleton size-9 rounded-full" />
-        <div className="skeleton h-3 w-20 rounded-full" />
+    <div className="flex items-center gap-3 border-t border-line px-5 py-4 first:border-t-0">
+      <div className="skeleton size-9 rounded-full" />
+      <div className="flex flex-1 flex-col gap-2">
+        <div className="skeleton h-3.5 w-3/5 rounded-full" />
+        <div className="skeleton h-3 w-24 rounded-full" />
       </div>
-      <div className="flex flex-col gap-2">
-        <div className="skeleton h-4 w-4/5 rounded-full" />
-        <div className="skeleton h-4 w-1/2 rounded-full" />
-      </div>
-      <div className="skeleton mt-4 h-1.5 w-full rounded-full" />
+      <div className="skeleton hidden h-1 w-40 rounded-full md:block" />
+      <div className="skeleton h-8 w-14 rounded-[8px]" />
     </div>
   )
 }

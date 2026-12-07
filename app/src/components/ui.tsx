@@ -8,10 +8,10 @@ export const ease = [0.16, 1, 0.3, 1] as const
 type Variant = 'accent' | 'ghost' | 'yes' | 'no' | 'plain'
 
 const VARIANTS: Record<Variant, string> = {
-  accent: 'bg-accent text-on-accent hover:brightness-105',
-  ghost: 'bg-surface-2 text-text hover:bg-line-strong',
-  yes: 'bg-yes text-[#06140d] hover:brightness-105',
-  no: 'bg-no text-[#1a0609] hover:brightness-105',
+  accent: 'btn-ink',
+  ghost: 'btn-white',
+  yes: 'btn-yes',
+  no: 'btn-no',
   plain: 'text-muted hover:text-text',
 }
 
@@ -27,7 +27,7 @@ export function Button({
       whileTap={{ scale: 0.97 }}
       transition={spring}
       disabled={busy || rest.disabled}
-      className={`relative inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-full px-5 text-[15px] font-medium transition-[filter,background-color,color,opacity] duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${VARIANTS[variant]} ${className}`}
+      className={`relative inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-[12px] px-5 text-[15px] font-medium disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none ${VARIANTS[variant]} ${className}`}
       {...rest}
     >
       <span className={`inline-flex items-center gap-2 transition-opacity ${busy ? 'opacity-0' : ''}`}>{children}</span>
@@ -123,7 +123,7 @@ export function Pill({ tone = 'muted', children }: { tone?: 'muted' | 'yes' | 'n
     muted: 'bg-surface-2 text-muted',
     yes: 'bg-yes-soft text-yes',
     no: 'bg-no-soft text-no',
-    accent: 'bg-accent text-on-accent',
+    accent: 'bg-text text-white',
   }[tone]
   return <span className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium ${cls}`}>{children}</span>
 }

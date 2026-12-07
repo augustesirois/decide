@@ -163,7 +163,7 @@ function Facts({ v, now }: { v: MarketView; now: number }) {
           <span className="num text-[15px]">{r.v}</span>
         </div>
       ))}
-      <div className="col-span-full flex items-start gap-3 rounded-[20px] bg-surface p-4 text-sm text-muted ring-1 ring-line">
+      <div className="col-span-full flex items-start gap-3 rounded-[16px] bg-surface p-4 text-sm text-muted ring-1 ring-line">
         <ShieldCheck size={20} weight="duotone" className="mt-0.5 shrink-0 text-accent" />
         <span>
           Winners split the losing pot, minus 2%. A winner never gets back less than they bet. If one side is empty, everyone is refunded.{' '}
@@ -179,7 +179,7 @@ function Facts({ v, now }: { v: MarketView; now: number }) {
 /* ---------- panels ---------- */
 
 const Panel = ({ children }: { children: React.ReactNode }) => (
-  <div className="rounded-[20px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line">{children}</div>
+  <div className="rounded-[16px] bg-surface p-5 shadow-[var(--shadow)] ring-1 ring-line">{children}</div>
 )
 
 function BetPanel({ v, positions, onDone }: { v: MarketView; positions: Position[]; onDone: () => void }) {
@@ -218,13 +218,13 @@ function BetPanel({ v, positions, onDone }: { v: MarketView; positions: Position
 
   return (
     <Panel>
-      <div className="relative grid grid-cols-2 gap-1 rounded-full bg-surface-2 p-1">
+      <div className="relative grid grid-cols-2 gap-1 rounded-[12px] bg-surface-2 p-1 ring-1 ring-line">
         {(['yes', 'no'] as const).map((s) => (
-          <button key={s} onClick={() => setSide(s)} className="relative h-11 rounded-full text-[15px] font-medium">
+          <button key={s} onClick={() => setSide(s)} className="relative h-10 rounded-[9px] text-[15px] font-medium">
             {side === s && (
-              <motion.span layoutId="side" className={`absolute inset-0 rounded-full ${s === 'yes' ? 'bg-yes' : 'bg-no'}`} transition={spring} />
+              <motion.span layoutId="side" className={`absolute inset-0 rounded-[9px] ${s === 'yes' ? 'btn-yes' : 'btn-no'}`} transition={spring} />
             )}
-            <span className={`relative transition-colors ${side === s ? (s === 'yes' ? 'text-[#06140d]' : 'text-[#1a0609]') : 'text-muted hover:text-text'}`}>
+            <span className={`relative transition-colors ${side === s ? 'text-white' : 'text-muted hover:text-text'}`}>
               {s === 'yes' ? 'YES' : 'NO'}
             </span>
           </button>
@@ -234,7 +234,7 @@ function BetPanel({ v, positions, onDone }: { v: MarketView; positions: Position
       <label className="mt-5 block text-xs text-muted" htmlFor="amt">
         Amount
       </label>
-      <div className="mt-2 flex items-center rounded-[14px] bg-surface-2 px-4 ring-1 ring-transparent transition-shadow focus-within:ring-line-strong">
+      <div className="mt-2 flex items-center rounded-[12px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong focus-within:shadow-[0_0_0_4px_rgb(0_0_0/0.04)]">
         <input
           id="amt"
           inputMode="decimal"
@@ -251,7 +251,7 @@ function BetPanel({ v, positions, onDone }: { v: MarketView; positions: Position
             key={c}
             whileTap={{ scale: 0.94 }}
             onClick={() => setAmount(c)}
-            className={`num h-8 flex-1 rounded-full text-xs transition-colors ${amount === c ? 'bg-line-strong text-text' : 'bg-surface-2 text-muted hover:text-text'}`}
+            className={`num btn-white h-8 flex-1 rounded-[8px] text-xs ${amount === c ? 'border-text text-text' : 'text-muted hover:text-text'}`}
           >
             {c}
           </motion.button>
@@ -398,7 +398,7 @@ function MyStake({ v, positions }: { v: MarketView; positions: Position[] }) {
   const no = positions.reduce((s, p) => s + p.no, 0n)
   if (yes + no === 0n) return null
   return (
-    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="mt-3 rounded-[20px] bg-surface p-5 ring-1 ring-line">
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="mt-3 rounded-[16px] bg-surface p-5 ring-1 ring-line">
       <p className="text-xs text-muted">Your bet</p>
       <div className="mt-3 flex flex-col gap-2 text-sm">
         {yes > 0n && (
@@ -462,9 +462,9 @@ function MarketSkeleton() {
           <div className="skeleton size-11 rounded-full" />
           <div className="skeleton h-10 w-4/5 rounded-full" />
           <div className="skeleton h-10 w-2/5 rounded-full" />
-          <div className="skeleton mt-10 h-16 w-full rounded-[20px]" />
+          <div className="skeleton mt-10 h-16 w-full rounded-[16px]" />
         </div>
-        <div className="skeleton h-80 rounded-[20px]" />
+        <div className="skeleton h-80 rounded-[16px]" />
       </div>
     </div>
   )

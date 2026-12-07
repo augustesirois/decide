@@ -3,47 +3,28 @@
 @import '@fontsource-variable/geist-mono';
 
 /*
-  Shape rule: surfaces 20px, inputs 14px, every button / chip / toggle a full pill.
-  One accent (lime). YES / NO colours are state, not decoration.
+  Light, calm, spacious. Shape rule: surfaces 16px, buttons and inputs 12px (small buttons 8px), tab toggles
+  are pills. Buttons are glossy: a top-lit gradient, a hairline, a soft shadow tinted by their colour.
+  One accent: ink. YES / NO green and red are state, not decoration.
 */
 :root {
-  --bg: #0b0b0c;
-  --surface: #121214;
-  --surface-2: #19191c;
-  --line: rgb(255 255 255 / 0.07);
-  --line-strong: rgb(255 255 255 / 0.13);
-  --text: #ededee;
-  --muted: #8d8d95;
-  --dim: #5e5e66;
-  --accent: #d6f36b;
-  --on-accent: #10130a;
-  --yes: #5ee3a6;
-  --no: #ff6f7d;
-  --yes-soft: rgb(94 227 166 / 0.12);
-  --no-soft: rgb(255 111 125 / 0.12);
-  --shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 20px 50px -20px rgb(0 0 0 / 0.6);
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f3f4f5;
-    --surface: #ffffff;
-    --surface-2: #eceef0;
-    --line: rgb(16 18 22 / 0.08);
-    --line-strong: rgb(16 18 22 / 0.16);
-    --text: #121316;
-    --muted: #5d6068;
-    --dim: #8f929a;
-    --accent: #cdee52;
-    --on-accent: #10130a;
-    --yes: #0f9d63;
-    --no: #dd3a4c;
-    --yes-soft: rgb(15 157 99 / 0.1);
-    --no-soft: rgb(221 58 76 / 0.1);
-    --shadow: 0 1px 2px rgb(16 18 22 / 0.04), 0 20px 40px -24px rgb(16 18 22 / 0.18);
-    color-scheme: light;
-  }
+  --bg: #f4f4f6;
+  --surface: #ffffff;
+  --surface-2: #f1f1f4;
+  --line: #e4e4e8;
+  --line-strong: #d3d3da;
+  --text: #161616;
+  --muted: #686868;
+  --dim: #9c9ca4;
+  --accent: #161616;
+  --on-accent: #ffffff;
+  --yes: #1f9d55;
+  --no: #e5484d;
+  --yes-soft: rgb(31 157 85 / 0.09);
+  --no-soft: rgb(229 72 77 / 0.09);
+  --shadow: 0 8px 16px -10px rgb(0 0 0 / 0.14), 0 1px 2px rgb(0 0 0 / 0.03);
+  --shadow-lift: 0 18px 32px -16px rgb(0 0 0 / 0.18), 0 1px 2px rgb(0 0 0 / 0.04);
+  color-scheme: light;
 }
 
 @theme inline {
@@ -79,43 +60,83 @@ body {
 }
 
 ::selection {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: rgb(22 22 22 / 0.12);
 }
 
 .num {
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.mono {
+  font-family: var(--font-mono);
   letter-spacing: -0.02em;
 }
 
-/* Fixed grain, never on a scrolling layer. */
-.grain {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 60;
-  opacity: 0.035;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-}
-@media (prefers-color-scheme: light) {
-  .grain {
-    opacity: 0.02;
+@layer components {
+  /* Glossy buttons. */
+  .btn-ink,
+  .btn-yes,
+  .btn-no,
+  .btn-white {
+    transition:
+      filter 0.2s,
+      box-shadow 0.2s,
+      background 0.2s;
+  }
+  .btn-ink {
+    color: #fff;
+    background: linear-gradient(180deg, #5e5e62 0%, #1c1c1e 52%, #0a0a0a 100%);
+    border: 0.5px solid rgb(17 17 17 / 0.5);
+    box-shadow:
+      0 3px 6px rgb(0 0 0 / 0.1),
+      0 6px 12px -3px rgb(17 17 17 / 0.22),
+      inset 0 0 0 1px rgb(255 255 255 / 0.1),
+      inset 0 1px 0 rgb(255 255 255 / 0.28);
+  }
+  .btn-yes {
+    color: #fff;
+    background: linear-gradient(180deg, #7fdca6 0%, #3cb874 22%, #23a05c 52%, #1b8f50 100%);
+    border: 1px solid #22985a;
+    box-shadow:
+      0 3px 6px rgb(0 0 0 / 0.08),
+      0 6px 12px -3px rgb(27 143 80 / 0.3),
+      inset 0 1px 0 rgb(255 255 255 / 0.35);
+  }
+  .btn-no {
+    color: #fff;
+    background: linear-gradient(180deg, #ff9fa2 0%, #f06569 24%, #e5484d 52%, #d53a40 100%);
+    border: 1px solid #dc4449;
+    box-shadow:
+      0 3px 6px rgb(0 0 0 / 0.08),
+      0 6px 12px -3px rgb(213 58 64 / 0.3),
+      inset 0 1px 0 rgb(255 255 255 / 0.35);
+  }
+  .btn-white {
+    color: var(--text);
+    background: linear-gradient(180deg, #ffffff, #f4f4f7);
+    border: 1px solid #e0e0e7;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+  }
+  .btn-ink:hover:not(:disabled),
+  .btn-yes:hover:not(:disabled),
+  .btn-no:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+  .btn-white:hover:not(:disabled) {
+    background: linear-gradient(180deg, #ffffff, #ececf1);
+    border-color: #d3d3da;
+  }
+
+  /* A white card on the grey page. */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow);
   }
 }
 
-/* A soft light at the top of the page. */
-.halo {
-  position: fixed;
-  inset: -20vh -10vw auto;
-  height: 70vh;
-  pointer-events: none;
-  z-index: 0;
-  background: radial-gradient(60% 60% at 30% 0%, rgb(214 243 107 / 0.07), transparent 70%);
-}
-
 .skeleton {
-  background: linear-gradient(90deg, var(--surface-2) 0%, var(--line-strong) 50%, var(--surface-2) 100%);
+  background: linear-gradient(90deg, var(--surface-2) 0%, var(--line) 50%, var(--surface-2) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.6s var(--ease-out-expo) infinite;
 }
@@ -134,7 +155,7 @@ input[type='number']::-webkit-outer-spin-button {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid rgb(22 22 22 / 0.35);
   outline-offset: 2px;
 }
 /* Inputs show focus with their own ring. */
