@@ -48,14 +48,28 @@ export function Home() {
     <>
       <section className="flex flex-col items-center pb-16 pt-16 text-center md:pb-20 md:pt-24">
         <Reveal>
-          <h1 className="text-[44px] font-semibold leading-[1.02] tracking-[-0.04em] md:text-[68px]">
-            Bet on what
-            <br />
-            the chain will say
+          <a
+            href="https://github.com/augustesirois/decide"
+            target="_blank"
+            rel="noreferrer"
+            className="btn-white mb-7 inline-flex h-8 items-center gap-2 rounded-full pl-1.5 pr-3 text-[13px] text-muted transition-colors hover:text-text"
+          >
+            <span className="rounded-full bg-text px-2 py-0.5 text-[11px] font-medium text-white">Lean 4</span>
+            Written in Lean, runs on Solana
+            <ArrowUpRight size={12} />
+          </a>
+        </Reveal>
+        <Reveal delay={0.04}>
+          <h1 className="text-[40px] font-semibold leading-[1.04] tracking-[-0.04em] md:text-[68px]">
+            <span className="block text-balance">Bet on Solana tokens.</span>
+            <span className="block text-balance">Payouts proven in Lean.</span>
           </h1>
         </Reveal>
-        <Reveal delay={0.08}>
-          <p className="mx-auto mt-5 max-w-md text-[17px] leading-relaxed text-muted">YES or NO on Solana tokens, settled from on-chain data. No house, no one to trust.</p>
+        <Reveal delay={0.1}>
+          <p className="mx-auto mt-5 max-w-lg text-balance text-[17px] leading-relaxed text-muted">
+            YES or NO markets settled from on-chain data. No house, no resolver, and the math that pays winners is proven
+            correct.
+          </p>
         </Reveal>
         <Reveal delay={0.14} className="mt-8 flex flex-wrap justify-center gap-3">
           <Button onClick={() => document.getElementById('markets')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="px-7">
