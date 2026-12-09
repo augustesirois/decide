@@ -1,3 +1,6 @@
 {
-  "rewrites": [{ "source": "/((?!api/|assets/|favicon).*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/rpc", "destination": "/api/rpc" },
+    { "source": "/((?!api/|assets/|favicon|rpc).*)", "destination": "/index.html" }
+  ]
 }

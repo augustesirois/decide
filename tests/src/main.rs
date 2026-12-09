@@ -17,7 +17,9 @@ use {
 };
 
 const SOL: u64 = 1_000_000_000;
-const MARKET_LEN: usize = 160;
+const MARKET_LEN: usize = 176;
+const MIN_BET: u64 = 10_000_000;
+const CAP: u64 = 1_000 * SOL;
 const POSITION_LEN: usize = 96;
 
 // ---------- fixtures ----------
@@ -171,18 +173,19 @@ impl Env {
     #[allow(clippy::too_many_arguments)]
     fn create_at(&mut self, m: Address, kind: u8, bump: u8, closes: u64, deadline: u64, threshold: u64, key: Address,
         extra: &[Address]) -> Result<u64, String> {
-        self.create_by(treasury(), m, kind, bump, closes, deadline, threshold, key, extra)
+        self.create_by(treasury(), m, kind, bump, closes, deadline, threshold, key, extra, CAP)
     }
 
     /// `create`, signed by `creator` (only the treasury may open markets).
     #[allow(clippy::too_many_arguments)]
     fn create_by(&mut self, creator: Address, m: Address, kind: u8, bump: u8, closes: u64, deadline: u64, threshold: u64,
-        key: Address, extra: &[Address]) -> Result<u64, String> {
+        key: Address, extra: &[Address], cap: u64) -> Result<u64, String> {
         let mut data = vec![0u8, kind, bump, 0, 0, 0, 0, 0];
         for w in [closes, deadline, threshold] {
             data.extend_from_slice(&w.to_le_bytes());
         }
         data.extend_from_slice(key.as_ref());
+        data.extend_from_slice(&cap.to_le_bytes());
         let mut accounts = vec![AccountMeta::new(m, false), AccountMeta::new_readonly(creator, true)];
         accounts.extend(extra.iter().map(|a| AccountMeta::new_readonly(*a, false)));
         self.send("create", data, accounts, &[])
@@ -276,11 +279,11 @@ fn main() {
     let supply = u64_at(&mint.account.data, 36);
     let n = supply - 1_000_000;
     let (m, r) = env.create(1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]);
-    check("burn: create on $LEAN's mint", r.is_ok());
+    check("burn: create on $LEAN's mint (metadata extensions are fine)", r.is_ok());
     let stranger = env.wallet(SOL).pubkey();
     let m_x = env.fresh(MARKET_LEN);
     check("create: refused from any wallet but the treasury",
-        env.create_by(stranger, m_x, 1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]).is_err());
+        env.create_by(stranger, m_x, 1, 0, 2_000, 3_000, n, Address::default(), &[mint.address], CAP).is_err());
     check("burn: a market can't be created twice", env.create_at(m, 1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]).is_err());
     let mut with_auth = mint.account.clone();
     with_auth.data[0] = 1;
@@ -288,15 +291,30 @@ fn main() {
     env.put(auth_mint, with_auth);
     check("burn: refused on a mint that can still mint",
         env.create(1, 0, 2_000, 3_000, n, Address::default(), &[auth_mint]).1.is_err());
+    for (ty, name) in [(12u16, "a permanent delegate"), (4, "confidential transfers"), (24, "confidential mint/burn")] {
+        let mut bad = mint.account.clone();
+        bad.data[166..168].copy_from_slice(&ty.to_le_bytes());
+        let a = Address::new_unique();
+        env.put(a, bad);
+        check(&format!("burn: refused on a mint with {name}"), env.create(1, 0, 2_000, 3_000, n, Address::default(), &[a]).1.is_err());
+    }
     check("burn: refused when bets would close in the past", env.create(1, 0, 900, 3_000, n, Address::default(), &[mint.address]).1.is_err());
+    check("burn: refused when bets close less than 5 minutes before the deadline",
+        env.create(1, 0, 2_000, 2_299, n, Address::default(), &[mint.address]).1.is_err());
+    check("burn: bets closing exactly 5 minutes before is fine",
+        env.create(1, 0, 2_000, 2_300, n, Address::default(), &[mint.address]).1.is_ok());
     check("burn: refused with a deadline more than 366 days out",
         env.create(1, 0, 2_000, 1_000 + 31_622_401, n, Address::default(), &[mint.address]).1.is_err());
     check("burn: a deadline exactly 366 days out is fine",
         env.create(1, 0, 2_000, 1_000 + 31_622_400, n, Address::default(), &[mint.address]).1.is_ok());
+    let m_c = env.fresh(MARKET_LEN);
+    check("create: refused with a cap below the minimum bet",
+        env.create_by(tr, m_c, 1, 0, 2_000, 3_000, n, Address::default(), &[mint.address], MIN_BET - 1).is_err());
 
     let alice = env.wallet(10 * SOL);
     let bob = env.wallet(10 * SOL);
     let carol = env.wallet(10 * SOL);
+    check("bet: below 0.01 SOL is refused", env.bet(m, None, &alice, 1, MIN_BET - 1, Some(mint.address)).1.is_err());
     let (pa, r1) = env.bet(m, None, &alice, 1, 3 * SOL, Some(mint.address));
     let (pb, r2) = env.bet(m, None, &bob, 1, SOL, Some(mint.address));
     let (pc, r3) = env.bet(m, None, &carol, 2, 2 * SOL, Some(mint.address));
@@ -306,10 +324,10 @@ fn main() {
     check("burn: a bet with the wrong mint is refused", env.bet(m, None, &bob, 1, SOL, Some(auth_mint)).1.is_err());
     check("burn: nothing to settle yet", env.settle(m, mint.address).is_err());
     check("burn: no claim before settling", env.claim(m, pa, alice.pubkey()).is_err());
-    // the burn happens
+    // the burn happens, before the deadline
     let mut burned = mint.account.clone();
     burned.data[36..44].copy_from_slice(&(n - 1).to_le_bytes());
-    env.put(mint.address, burned);
+    env.put(mint.address, burned.clone());
     check("burn: once burned, bets are refused", env.bet(m, None, &bob, 2, SOL, Some(mint.address)).1.is_err());
     check("burn: settles YES as soon as the supply is below N", env.settle(m, mint.address).is_ok() && env.status(&m) == 1);
     check("burn: can't settle twice", env.settle(m, mint.address).is_err());
@@ -326,79 +344,132 @@ fn main() {
     check("burn: the fee (2% of 2 SOL) goes to the treasury", env.sweep(m, tr).is_ok() && env.lamports(&tr) - t0 == 40_000_000);
     check("burn: the fee only once", env.sweep(m, tr).is_err());
     check("burn: the market is back to its rent exactly", env.lamports(&m) == base);
-
-    // ---------- 2. SOL price, on a real Pyth SOL/USD update ----------
-    let pyth = fixture(&fx, "pyth_sol_usd");
-    env.put(pyth.address, pyth.account.clone());
-    let d = &pyth.account.data;
-    let (price, conf, publ) = (u64_at(d, 73), u64_at(d, 81), u64_at(d, 93));
-    println!("     (Pyth: ${:.4} ± {:.4} at {publ})", price as f64 / 1e8, conf as f64 / 1e8);
-    let t = publ - 5;
-    let price_market = |env: &mut Env, p: u64| -> Address {
-        env.set_time(t as i64 - 3_600);
-        let (m, r) = env.create(2, 0, t - 60, t, p, Address::default(), &[]);
-        assert!(r.is_ok(), "price create {r:?}");
-        let a = env.wallet(3 * SOL);
-        let b = env.wallet(3 * SOL);
-        assert!(env.bet(m, None, &a, 1, SOL, None).1.is_ok());
-        assert!(env.bet(m, None, &b, 2, SOL, None).1.is_ok());
-        m
-    };
-    let m = price_market(&mut env, 6_000_000_000);
-    env.set_time(t as i64 + 1);
-    check("price: SOL above $60? NO (price + confidence below)", env.settle(m, pyth.address).is_ok() && env.status(&m) == 2);
-    let m = price_market(&mut env, 5_980_000_000);
-    env.set_time(t as i64 + 1);
-    check("price: SOL above $59.80? YES (price − confidence above)", env.settle(m, pyth.address).is_ok() && env.status(&m) == 1);
-    let m = price_market(&mut env, price);
-    env.set_time(t as i64 + 1);
-    check("price: threshold inside the confidence band: refund", env.settle(m, pyth.address).is_ok() && env.status(&m) == 3);
-    let m = {
+    // a burn after the deadline can't make YES
+    let burn_market = |env: &mut Env| -> Address {
+        env.put(mint.address, mint.account.clone());
         env.set_time(now);
-        let (m, _) = env.create(2, 0, 2_000, publ + 1, 6_000_000_000, Address::default(), &[]);
+        let (m, r) = env.create(1, 0, 2_000, 3_000, n, Address::default(), &[mint.address]);
+        assert!(r.is_ok(), "burn create {r:?}");
         let a = env.wallet(3 * SOL);
         let b = env.wallet(3 * SOL);
-        env.bet(m, None, &a, 1, SOL, None);
-        env.bet(m, None, &b, 2, SOL, None);
+        assert!(env.bet(m, None, &a, 1, SOL, Some(mint.address)).1.is_ok());
+        assert!(env.bet(m, None, &b, 2, SOL, Some(mint.address)).1.is_ok());
         m
     };
-    env.set_time(publ as i64 + 2);
-    check("price: an update from before the deadline is refused", env.settle(m, pyth.address).is_err());
-    // An update 100 s after the deadline still counts; one 200 s after doesn't, until a day has passed: then refund.
-    let window_market = |env: &mut Env, t: u64| -> Address {
+    let m = burn_market(&mut env);
+    env.set_time(3_000);
+    env.put(mint.address, burned.clone());
+    check("burn: burned at the deadline itself still counts: YES", env.settle(m, mint.address).is_ok() && env.status(&m) == 1);
+    let m = burn_market(&mut env);
+    env.set_time(3_000);
+    check("burn: at the deadline, unburned: not settleable yet", env.settle(m, mint.address).is_err());
+    env.set_time(3_001);
+    env.put(mint.address, burned.clone());
+    check("burn: burned after the deadline: no YES, the market refunds", env.settle(m, mint.address).is_ok() && env.status(&m) == 3);
+    let m = burn_market(&mut env);
+    env.set_time(3_001);
+    check("burn: deadline passed without the burn: NO", env.settle(m, mint.address).is_ok() && env.status(&m) == 2);
+    // a mint that disappears: stuck until a day has passed, then refunds
+    let m = burn_market(&mut env);
+    env.put(mint.address, Account { lamports: 1, data: vec![], owner: Address::default(), executable: false, rent_epoch: 0 });
+    env.set_time(3_000 + 86_399);
+    check("timeout: a closed mint can't be read", env.settle(m, mint.address).is_err());
+    env.set_time(3_000 + 86_400);
+    check("timeout: a day after the deadline, any market refunds", env.settle(m, mint.address).is_ok() && env.status(&m) == 3);
+    env.put(mint.address, mint.account.clone());
+
+    // ---------- 2. SOL price: Raydium's 10-minute average, on its real SOL/USDC snapshot account ----------
+    let ray = fixture(&fx, "raydium_sol_usdc_observations");
+    let obs = ray.address;
+    env.put(obs, ray.account.clone());
+    let d = ray.account.data.clone();
+    let idx = u16::from_le_bytes([d[17], d[18]]) as usize;
+    let ts = |i: usize| u32::from_le_bytes(d[51 + i * 44..55 + i * 44].try_into().unwrap()) as u64;
+    let cum = |i: usize| i64::from_le_bytes(d[55 + i * 44..63 + i * 44].try_into().unwrap());
+    let nx = |i: usize| (i + 1) % 100;
+    // the deadline: one second before the newest snapshot, so the window ends at snapshot idx − 1
+    let t = ts(idx) - 1;
+    // the one snapshot at or before x whose successor (in time) is after x, never the newest
+    let last_at = |x: u64| (0..100).find(|&i| i != idx && ts(i) <= x && x < ts(nx(i))).unwrap();
+    let (s0, e0) = (last_at(t - 600), last_at(t));
+    let (dt, dd) = (ts(e0) - ts(s0), cum(e0) as i128 - cum(s0) as i128);
+    let avg = dd as f64 / dt as f64;
+    println!("     (Raydium: average tick {avg:.2} over {dt} s = ${:.4} per SOL; snapshots {s0} → {e0})",
+        1.0001f64.powf(avg) * 1e3);
+    let price_market = |env: &mut Env, k: i64| -> Address {
         env.set_time(t as i64 - 3_600);
-        let (m, r) = env.create(2, 0, t - 60, t, 5_980_000_000, Address::default(), &[]);
+        let (m, r) = env.create(2, 0, t - 600, t, k as u64, Address::default(), &[]);
         assert!(r.is_ok(), "price create {r:?}");
         let a = env.wallet(3 * SOL);
         let b = env.wallet(3 * SOL);
         assert!(env.bet(m, None, &a, 1, SOL, None).1.is_ok());
         assert!(env.bet(m, None, &b, 2, SOL, None).1.is_ok());
+        env.set_time(t as i64 + 30);
         m
     };
-    let m = window_market(&mut env, publ - 100);
-    env.set_time(publ as i64 + 1);
-    check("price: an update 100 s after the deadline counts", env.settle(m, pyth.address).is_ok() && env.status(&m) == 1);
-    let m = window_market(&mut env, publ - 200);
-    env.set_time(publ as i64 + 1);
-    check("price: an update 200 s after the deadline doesn't", env.settle(m, pyth.address).is_err());
-    env.set_time((publ - 200) as i64 + 86_399);
-    check("price: still not a day later minus a second", env.settle(m, pyth.address).is_err());
-    env.set_time((publ - 200) as i64 + 86_400);
-    check("price: a day after the deadline, it refunds", env.settle(m, pyth.address).is_ok() && env.status(&m) == 3);
-    let mut fake = pyth.account.clone();
-    fake.owner = Address::new_unique();
-    let fake_addr = Address::new_unique();
-    env.put(fake_addr, fake);
-    let m = price_market(&mut env, 5_980_000_000);
-    env.set_time(t as i64 + 1);
-    check("price: an update not owned by Pyth is refused", env.settle(m, fake_addr).is_err());
-    let mut other_feed = pyth.account.clone();
-    other_feed.data[41] ^= 1;
-    let other_addr = Address::new_unique();
-    env.put(other_addr, other_feed);
-    check("price: another feed is refused", env.settle(m, other_addr).is_err());
+    let settle_at = |env: &mut Env, m: Address, sub: Address, s: u8, e: u8| -> Result<u64, String> {
+        env.send("settle", vec![2, s, e], vec![AccountMeta::new(m, false), AccountMeta::new_readonly(sub, false)], &[])
+    };
+    let (s8, e8) = (s0 as u8, e0 as u8);
+    let k_lo = avg.floor() as i64;
+    let m = price_market(&mut env, k_lo - 5);
+    check("price: average above the threshold: YES", settle_at(&mut env, m, obs, s8, e8).is_ok() && env.status(&m) == 1);
+    let m = price_market(&mut env, k_lo + 5);
+    check("price: average below the threshold: NO", settle_at(&mut env, m, obs, s8, e8).is_ok() && env.status(&m) == 2);
+    // the exact sign, next to the true average, against 128-bit math here
+    let mut agree = true;
+    for k in [k_lo - 1, k_lo, k_lo + 1, k_lo + 2] {
+        let m = price_market(&mut env, k);
+        let want = if dd > k as i128 * dt as i128 { 1 } else if dd < k as i128 * dt as i128 { 2 } else { 3 };
+        agree &= settle_at(&mut env, m, obs, s8, e8).is_ok() && env.status(&m) == want;
+    }
+    check("price: thresholds one tick around the average settle exactly as 128-bit math says", agree);
+    // a tie: make the window sum exactly k × dt; the market refunds
+    let mut tie = ray.account.clone();
+    let tied = cum(s0) + k_lo * dt as i64;
+    tie.data[55 + e0 * 44..63 + e0 * 44].copy_from_slice(&tied.to_le_bytes());
+    env.put(obs, tie);
+    let m = price_market(&mut env, k_lo);
+    check("price: an average exactly at the threshold: refund", settle_at(&mut env, m, obs, s8, e8).is_ok() && env.status(&m) == 3);
+    env.put(obs, ray.account.clone());
+    let m = price_market(&mut env, k_lo - 5);
+    let p = (e0 + 99) % 100;
+    check("price: an earlier end snapshot is refused", settle_at(&mut env, m, obs, s8, p as u8).is_err());
+    check("price: a later start snapshot is refused", settle_at(&mut env, m, obs, nx(s0) as u8, e8).is_err());
+    check("price: the newest snapshot can't bound the window", settle_at(&mut env, m, obs, s8, idx as u8).is_err());
+    check("price: a snapshot number past 99 is refused", settle_at(&mut env, m, obs, 100, e8).is_err());
+    check("price: settling without naming snapshots is refused", env.settle(m, obs).is_err());
+    let copy = Address::new_unique();
+    env.put(copy, ray.account.clone());
+    check("price: a copy of the account at another address is refused", settle_at(&mut env, m, copy, s8, e8).is_err());
+    let mut other = ray.account.clone();
+    other.owner = Address::new_unique();
+    env.put(obs, other);
+    check("price: the account not owned by Raydium is refused", settle_at(&mut env, m, obs, s8, e8).is_err());
+    let mut other = ray.account.clone();
+    other.data[19] ^= 1;
+    env.put(obs, other);
+    check("price: snapshots of another pool are refused", settle_at(&mut env, m, obs, s8, e8).is_err());
+    env.put(obs, ray.account.clone());
+    check("price: the right snapshots settle it", settle_at(&mut env, m, obs, s8, e8).is_ok() && env.status(&m) == 1);
+    // a deadline whose window has rolled out of the ring: no snapshots qualify; after a day it refunds
+    let old = ts(nx(idx)) + 300;
+    env.set_time(old as i64 - 3_600);
+    let (m, r) = env.create(2, 0, old - 600, old, (k_lo - 5) as u64, Address::default(), &[]);
+    assert!(r.is_ok(), "{r:?}");
+    env.set_time(t as i64 + 30);
+    let any = (0..100u8).all(|a| (0..100u8).step_by(7).all(|b| settle_at(&mut env, m, obs, a, b).is_err()));
+    check("price: a window older than the ring can't be settled", any);
+    env.set_time(old as i64 + 86_400);
+    check("price: a day after the deadline, it refunds", settle_at(&mut env, m, obs, 0, 1).is_ok() && env.status(&m) == 3);
     env.set_time(1_500);
-    let (m2, _) = env.create(2, 0, 2_000, t, 1, Address::default(), &[]);
+    let far = 10_000_000u64;
+    check("price: refused when bets close less than 10 minutes before the deadline",
+        env.create(2, 0, far - 599, far, 1, Address::default(), &[]).1.is_err());
+    check("price: a threshold beyond Raydium's ticks is refused",
+        env.create(2, 0, far - 600, far, 500_000, Address::default(), &[]).1.is_err());
+    let (m2, r) = env.create(2, 0, 2_000, far, (-28_000i64) as u64, Address::default(), &[]);
+    check("price: a negative tick threshold is accepted", r.is_ok());
     env.set_time(2_000);
     let late = env.wallet(2 * SOL);
     check("price: no bets once betting closes", env.bet(m2, None, &late, 1, SOL, None).1.is_err());
@@ -411,36 +482,51 @@ fn main() {
         a.data[64..72].copy_from_slice(&bal.to_le_bytes());
         env.put(ata.address, a);
     };
+    let holds_market = |env: &mut Env| -> Address {
+        env.set_time(now);
+        set_bal(env, 5_000);
+        let (m, r) = env.create(3, 255, 2_000, 3_000, 1_000, wallet, &[ata.address, mint.address]);
+        assert!(r.is_ok(), "holds create {r:?}");
+        let a = env.wallet(3 * SOL);
+        let b = env.wallet(3 * SOL);
+        assert!(env.bet(m, None, &a, 1, SOL, Some(ata.address)).1.is_ok());
+        assert!(env.bet(m, None, &b, 2, SOL, Some(ata.address)).1.is_ok());
+        m
+    };
     env.set_time(now);
     set_bal(&mut env, 5_000);
     let (m, r) = env.create(3, 255, 2_000, 3_000, 1_000, wallet, &[ata.address, mint.address]);
     check("holds: create on the wallet's associated token account", r.is_ok());
-    check("holds: refused with the wrong bump", env.create(3, 254, 2_000, 3_000, 1_000, wallet, &[ata.address, mint.address]).1.is_err());
+    check("holds: refused with the wrong bump", env.create(3, 255 - 1, 2_000, 3_000, 1_000, wallet, &[ata.address, mint.address]).1.is_err());
     check("holds: refused for another wallet", env.create(3, 255, 2_000, 3_000, 1_000, alice.pubkey(), &[ata.address, mint.address]).1.is_err());
     let a = env.wallet(3 * SOL);
     let b = env.wallet(3 * SOL);
-    let (pa, r1) = env.bet(m, None, &a, 1, SOL, Some(ata.address));
+    let (_pa, r1) = env.bet(m, None, &a, 1, SOL, Some(ata.address));
     let (pb, r2) = env.bet(m, None, &b, 2, 2 * SOL, Some(ata.address));
     check("holds: bets while the wallet holds", r1.is_ok() && r2.is_ok());
-    check("holds: still holding before the deadline: nothing to settle", env.settle(m, ata.address).is_err());
     set_bal(&mut env, 999);
-    check("holds: the balance drops below the threshold: settles NO at once", env.settle(m, ata.address).is_ok() && env.status(&m) == 2);
-    check("holds: NO wins 2 + 0.98 SOL", env.claim_gain(m, pb, b.pubkey()) == Some(2 * SOL + 980_000_000));
-    check("holds: YES has nothing", env.claim(m, pa, a.pubkey()).is_err());
-    set_bal(&mut env, 5_000);
-    let (m, _) = env.create(3, 255, 2_000, 3_000, 1_000, wallet, &[ata.address, mint.address]);
-    env.bet(m, None, &a, 1, SOL, Some(ata.address));
-    env.bet(m, None, &b, 2, SOL, Some(ata.address));
+    check("holds: a drop before the deadline settles nothing (it can come back)", env.settle(m, ata.address).is_err());
     env.set_time(3_000);
-    check("holds: still holding at the deadline: YES", env.settle(m, ata.address).is_ok() && env.status(&m) == 1);
-    env.set_time(now);
-    let (m, _) = env.create(3, 255, 2_000, 3_000, 1_000, wallet, &[ata.address, mint.address]);
-    env.bet(m, None, &a, 1, SOL, Some(ata.address));
-    env.bet(m, None, &b, 2, SOL, Some(ata.address));
-    env.put(ata.address, Account { lamports: 0, data: vec![], owner: Address::default(), executable: false, rent_epoch: 0 });
+    check("holds: below the threshold at the deadline: NO", env.settle(m, ata.address).is_ok() && env.status(&m) == 2);
+    check("holds: NO wins 2 + 0.98 SOL", env.claim_gain(m, pb, b.pubkey()) == Some(2 * SOL + 980_000_000));
+    let m = holds_market(&mut env);
+    env.set_time(3_060);
+    check("holds: still holding 60 s after the deadline: YES", env.settle(m, ata.address).is_ok() && env.status(&m) == 1);
+    let m = holds_market(&mut env);
+    env.set_time(3_061);
+    check("holds: later than 60 s after the deadline: refund", env.settle(m, ata.address).is_ok() && env.status(&m) == 3);
+    let m = holds_market(&mut env);
+    let mut moved = ata.account.clone();
+    moved.data[32..64].copy_from_slice(alice.pubkey().as_ref());
+    env.put(ata.address, moved);
+    env.set_time(3_000);
+    check("holds: a token account handed to another owner holds nothing: NO", env.settle(m, ata.address).is_ok() && env.status(&m) == 2);
+    let m = holds_market(&mut env);
     env.put(ata.address, Account { lamports: 1, data: vec![], owner: Address::default(), executable: false, rent_epoch: 0 });
+    env.set_time(3_000);
     check("holds: a closed token account counts as zero: NO", env.settle(m, ata.address).is_ok() && env.status(&m) == 2);
     set_bal(&mut env, 5_000);
+    env.set_time(now);
 
     // ---------- 4. pump.fun graduation, on a real bonding curve ----------
     let a = env.wallet(20 * SOL);
@@ -448,6 +534,8 @@ fn main() {
     let curve = fixture(&fx, "pump_curve_live");
     env.put(curve.address, curve.account.clone());
     let pump_mint = Address::from_str("7JRooSkF4YGPJUYndV8CyoxzZdMaEgnoL6tDkVsDpump").unwrap();
+    let mut done = curve.account.clone();
+    done.data[48] = 1;
     let (m, r) = env.create(4, 255, 2_000, 3_000, 0, pump_mint, &[curve.address]);
     check("pump: create on a live bonding curve", r.is_ok());
     check("pump: refused when the curve isn't this mint's", env.create(4, 255, 2_000, 3_000, 0, mint.address, &[curve.address]).1.is_err());
@@ -455,11 +543,9 @@ fn main() {
     let (_pb, r2) = env.bet(m, None, &b, 2, SOL, Some(curve.address));
     if r1.is_err() || r2.is_err() { println!("     {r1:?} {r2:?}"); }
     check("pump: bets while on the curve", r1.is_ok() && r2.is_ok());
-    let mut done = curve.account.clone();
-    done.data[48] = 1;
-    env.put(curve.address, done);
+    env.put(curve.address, done.clone());
     check("pump: completes: bets refused", env.bet(m, None, &b, 2, SOL, Some(curve.address)).1.is_err());
-    check("pump: completes: settles YES", env.settle(m, curve.address).is_ok() && env.status(&m) == 1);
+    check("pump: completes before the deadline: settles YES", env.settle(m, curve.address).is_ok() && env.status(&m) == 1);
     check("pump: YES wins 1 + 0.98 SOL", env.claim_gain(m, pa, a.pubkey()) == Some(SOL + 980_000_000));
     env.put(curve.address, curve.account.clone());
     let (m, _) = env.create(4, 255, 2_000, 3_000, 0, pump_mint, &[curve.address]);
@@ -467,7 +553,17 @@ fn main() {
     env.bet(m, None, &b, 2, SOL, Some(curve.address));
     check("pump: before the deadline, not settleable", env.settle(m, curve.address).is_err());
     env.set_time(3_000);
+    check("pump: at the deadline itself, not settleable yet", env.settle(m, curve.address).is_err());
+    env.set_time(3_001);
     check("pump: deadline passed without graduating: NO", env.settle(m, curve.address).is_ok() && env.status(&m) == 2);
+    env.set_time(now);
+    let (m, _) = env.create(4, 255, 2_000, 3_000, 0, pump_mint, &[curve.address]);
+    env.bet(m, None, &a, 1, SOL, Some(curve.address));
+    env.bet(m, None, &b, 2, SOL, Some(curve.address));
+    env.set_time(3_001);
+    env.put(curve.address, done.clone());
+    check("pump: graduated after the deadline: no YES, the market refunds", env.settle(m, curve.address).is_ok() && env.status(&m) == 3);
+    env.put(curve.address, curve.account.clone());
     env.set_time(now);
 
     // ---------- 5. Meteora DBC graduation, exact by the curve's finish time ----------
@@ -485,8 +581,8 @@ fn main() {
     let migrated = fixture(&fx, "dbc_pool_migrated");
     env.put(migrated.address, migrated.account.clone());
     let finished = u64_at(&migrated.account.data, 344);
-    env.set_time(finished as i64 - 100);
-    let (m, r) = env.create(5, 0, finished - 50, finished - 1, 0, Address::default(), &[migrated.address]);
+    env.set_time(finished as i64 - 1_000);
+    let (m, r) = env.create(5, 0, finished - 400, finished - 1, 0, Address::default(), &[migrated.address]);
     check("dbc: create on $LEAN's own launch pool", r.is_ok());
     env.bet(m, None, &a, 1, SOL, Some(migrated.address));
     env.bet(m, None, &b, 2, SOL, Some(migrated.address));
@@ -500,16 +596,21 @@ fn main() {
     env.set_time(now);
     check("dbc: a pool not owned by Meteora DBC is refused", env.create(5, 0, 2_000, 3_000, 0, Address::default(), &[fa]).1.is_err());
 
-    // ---------- 6. One-sided market: refund ----------
+    // ---------- 6. One-sided market: refund; the cap ----------
     env.put(curve.address, curve.account.clone());
     let (m, _) = env.create(4, 255, 2_000, 3_000, 0, pump_mint, &[curve.address]);
     let (p1, _) = env.bet(m, None, &a, 1, SOL, Some(curve.address));
     let (p1, _) = env.bet(m, Some(p1), &a, 1, SOL / 2, Some(curve.address));
-    env.set_time(3_000);
+    env.set_time(3_001);
     check("refund: nobody on NO: the market refunds", env.settle(m, curve.address).is_ok() && env.status(&m) == 3);
     check("refund: both bets back exactly", env.claim_gain(m, p1, a.pubkey()) == Some(SOL + SOL / 2));
     check("refund: no fee on a refund", env.sweep(m, tr).is_err());
     env.set_time(now);
+    let mc = env.fresh(MARKET_LEN);
+    check("cap: a market capped at 2 SOL", env.create_by(tr, mc, 4, 255, 2_000, 3_000, 0, pump_mint, &[curve.address], 2 * SOL).is_ok());
+    check("cap: 1.5 SOL fits", env.bet(mc, None, &a, 1, SOL + SOL / 2, Some(curve.address)).1.is_ok());
+    check("cap: 0.6 SOL more would pass it", env.bet(mc, None, &b, 2, SOL / 2 + SOL / 10, Some(curve.address)).1.is_err());
+    check("cap: 0.5 SOL more fills it exactly", env.bet(mc, None, &b, 2, SOL / 2, Some(curve.address)).1.is_ok());
 
     // ---------- 7. Differential: random markets, every claim against the model ----------
     let mut rng = Rng(0x9E3779B97F4A7C15);
@@ -526,7 +627,7 @@ fn main() {
             let w = env.wallet(50 * SOL);
             let side = 1 + rng.below(2) as u8;
             let cap = if rng.below(3) == 0 { 1_000 } else { 20 * SOL };
-            let amt = 1 + rng.below(cap);
+            let amt = MIN_BET + rng.below(cap);
             let (p, r) = env.bet(m, None, &w, side, amt, Some(curve.address));
             diff_ok &= r.is_ok();
             bets.push((w, p, side, amt));
@@ -536,7 +637,7 @@ fn main() {
             done.data[48] = 1;
             env.put(curve.address, done);
         } else {
-            env.set_time(3_000);
+            env.set_time(3_001);
         }
         diff_ok &= env.settle(m, curve.address).is_ok();
         let d = env.data(&m);

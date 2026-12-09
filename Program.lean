@@ -8,7 +8,7 @@ this file is the same market in 64-bit numbers, reading real mainnet accounts (l
 
 ## Accounts the program owns
 
-Market (160 bytes; created by the client with this program as owner, then initialized by `create`):
+Market (176 bytes; created by the client with this program as owner, then initialized by `create`):
 
     [0..8]    magic "DECIDEMK"
     [8]       kind (1 burn, 2 SOL price, 3 wallet holds, 4 pump.fun graduation, 5 Meteora DBC graduation)
@@ -16,8 +16,10 @@ Market (160 bytes; created by the client with this program as owner, then initia
     [16..24]  bets close (unix s)                            [24..32] deadline T (unix s)
     [32..64]  subject account (mint, token account, pump.fun curve or DBC pool; unused for price)
     [64..96]  aux key (the mint's token program, for burn and wallet-hold markets)
-    [96..104] threshold (supply N, balance A, or price P in Pyth units of 1e-8 USD)
+    [96..104] threshold (supply N, balance A, or for price markets a Raydium tick k, as an i64)
     [104..112] YES pot   [112..120] NO pot   [120..128] paid out   [128..136] base lamports (rent)
+    [136..144] cap: the most both pots may hold together
+    [144..176] wallet (wallet-hold markets: who must own the token account)
 
 Position (96 bytes; one per bettor and market; created by the client with this program as owner):
 
@@ -28,12 +30,15 @@ The market's own lamports are the vault: everything above `base` belongs to bett
 
 ## Instructions (first byte of the instruction data)
 
-* 0 `create`: `[0, kind, bump, _×5, closes u64, deadline u64, threshold u64, key32]`.
+* 0 `create`: `[0, kind, bump, _×5, closes u64, deadline u64, threshold u64, key32, cap u64]`. Bets must close
+  at least `minGap` before the deadline (price markets: before the 10-minute average starts).
   Accounts: market (W), creator (S), then: burn `mint`; holds `token account, mint` (key32 = wallet);
   pump.fun `curve` (key32 = mint); DBC `pool`; price nothing.
 * 1 `bet`: `[1, side (1 YES / 2 NO), _×6, amount u64]`. Accounts: market (W), position (W), bettor (S, W),
   System program, then the subject account (not for price markets).
-* 2 `settle`: `[2]`. Accounts: market (W), the subject account (price: a Pyth SOL/USD price update).
+* 2 `settle`: `[2]`, or for price markets `[2, s, e]`: the indices of Raydium's snapshots that bound the
+  10-minute average. Accounts: market (W), the subject account (price: Raydium's SOL/USDC snapshot account; any
+  account once a day has passed after the deadline, when every market refunds).
 * 3 `claim`: `[3]`. Accounts: market (W), position (W), the position's owner (W). Anyone may send it.
 * 4 `sweep`: `[4]`. Accounts: market (W), treasury (W).
 -/
@@ -44,7 +49,7 @@ open LeanSVM LeanSVM.Math LeanSVM.CPI Kit
 
 /-! ## Layout -/
 
-abbrev mSize : UInt64 := 160
+abbrev mSize : UInt64 := 176
 abbrev oKind : UInt64 := 8
 abbrev oStatus : UInt64 := 9
 abbrev oSwept : UInt64 := 10
@@ -57,6 +62,8 @@ abbrev oYes : UInt64 := 104
 abbrev oNo : UInt64 := 112
 abbrev oPaid : UInt64 := 120
 abbrev oBase : UInt64 := 128
+abbrev oCap : UInt64 := 136
+abbrev oWallet : UInt64 := 144
 abbrev magicMarket : UInt64 := 0x4b4d454449434544
 
 abbrev pSize : UInt64 := 96
@@ -93,6 +100,13 @@ abbrev maxSpan : UInt64 := 31622400
 abbrev errFeeSent : UInt64 := Err.custom 9
 abbrev errMintAuthority : UInt64 := Err.custom 10
 abbrev errNotCreator : UInt64 := Err.custom 11     -- this wallet can't open markets
+abbrev errBadMint : UInt64 := Err.custom 12        -- a Token-2022 extension that could move or hide balances
+abbrev errSmallBet : UInt64 := Err.custom 13       -- below the minimum bet
+abbrev errCap : UInt64 := Err.custom 14            -- the pots would pass the market's cap
+/-- Bets close at least this long before the deadline (5 minutes). -/
+abbrev minGap : UInt64 := 300
+/-- The smallest bet: 0.01 SOL (the model's `minBet`). -/
+abbrev minBet : UInt64 := 10000000
 
 /-! ## Fixed keys (as little-endian 64-bit words) -/
 
@@ -104,19 +118,24 @@ abbrev DBC0 : UInt64 := 0xb7b1f724a50c6009
 abbrev DBC1 : UInt64 := 0x33a03a97c3b1ccd6
 abbrev DBC2 : UInt64 := 0xb5c91c60da03190d
 abbrev DBC3 : UInt64 := 0x49d1cab462c6e3de
-abbrev PYTH0 : UInt64 := 0x48a6f752bbfab70c
-abbrev PYTH1 : UInt64 := 0x908b019a7d315bbb
-abbrev PYTH2 : UInt64 := 0x01fefa744702cb57
-abbrev PYTH3 : UInt64 := 0x815838cc98dfc4e6
+/-- Raydium's concentrated-liquidity program, the snapshot ("observation") account of its main SOL/USDC pool, and
+that pool (3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv). -/
+abbrev CLMM0 : UInt64 := 0xb55dcf049ecad5a5
+abbrev CLMM1 : UInt64 := 0xb12ce32fba14b790
+abbrev CLMM2 : UInt64 := 0x22b792c1c13f1359
+abbrev CLMM3 : UInt64 := 0x1e40b09cd307fd57
+abbrev OBS0 : UInt64 := 0x858dd1589830ae25
+abbrev OBS1 : UInt64 := 0x96f9b291ad4d5d77
+abbrev OBS2 : UInt64 := 0xe24f3da5db693d3e
+abbrev OBS3 : UInt64 := 0x19b15b479e69b665
+abbrev POOL0 : UInt64 := 0xcbcea2bf6093312b
+abbrev POOL1 : UInt64 := 0x0f9a4060a4b0c492
+abbrev POOL2 : UInt64 := 0xb80013603f032804
+abbrev POOL3 : UInt64 := 0x872e60f39cf9fcb3
 abbrev ATA0 : UInt64 := 0xf189244e8f25978c
 abbrev ATA1 : UInt64 := 0x830d8e1429103dbb
 abbrev ATA2 : UInt64 := 0x8410ffda99135a0b
 abbrev ATA3 : UInt64 := 0x59f8e9dbd87b8e04
-/-- Pyth's SOL/USD feed ID. -/
-abbrev FEED0 : UInt64 := 0xa4eb2cda6f8b0def
-abbrev FEED1 : UInt64 := 0x39dad195405da11d
-abbrev FEED2 : UInt64 := 0xbcc7c6d08e2f0d2a
-abbrev FEED3 : UInt64 := 0x6db580c2c8fa4c0f
 /-- Where the fee goes: GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp, as four little-endian words. -/
 abbrev TREASURY0 : UInt64 := 0x800fee0d6d399ae4
 abbrev TREASURY1 : UInt64 := 0x3390d624bedc4175
@@ -125,36 +144,43 @@ abbrev TREASURY3 : UInt64 := 0x5303a24f1d37c140
 
 abbrev discPump : UInt64 := 0x60acd86037f8b717
 abbrev discDbc : UInt64 := 0x5c774562d105e0d5
-abbrev discPyth : UInt64 := 0xcdf47e9d6323f122
+abbrev discObs : UInt64 := 0x84a5098135c5ae7a
 
 /-! ## What each market reads (the model's rules in `Decide/Resolve.lean`, in 64-bit numbers) -/
 
+/-- After how long an unsettled market refunds; how long after the deadline a wallet balance may be read; how long
+before it a price market's average starts. Deadlines are at most 366 days out, so `t + grace` never nears 2^64. -/
+abbrev grace : UInt64 := 86400
+abbrev holdsWindow : UInt64 := 60
+abbrev avgWindow : UInt64 := 600
+/-- Raydium's largest tick: a price threshold is a tick within ±maxTick. -/
+abbrev maxTick : UInt64 := 443636
+
+@[inline] def withTimeout (now t : UInt64) (r : UInt8) : UInt8 :=
+  if t + grace ≤ now then rUnclear else r
+
 @[inline] def readBurn (supply n now t : UInt64) : UInt8 :=
-  if supply < n then rYes else if t ≤ now then rNo else rWait
+  if now ≤ t then (if supply < n then rYes else rWait) else if supply < n then rUnclear else rNo
 
 @[inline] def readHolds (bal a now t : UInt64) : UInt8 :=
-  if now < t then (if bal < a then rNo else rWait) else if a ≤ bal then rYes else rNo
+  if now < t then rWait else if t + holdsWindow < now then rUnclear else if a ≤ bal then rYes else rNo
 
 @[inline] def readPump (complete : Bool) (now t : UInt64) : UInt8 :=
-  if complete then rYes else if t ≤ now then rNo else rWait
+  if now ≤ t then (if complete then rYes else rWait) else if complete then rUnclear else rNo
 
 @[inline] def readDbc (progress : UInt8) (finish now t : UInt64) : UInt8 :=
-  if 1 ≤ progress && finish ≤ t then rYes else if t ≤ now then rNo else rWait
+  if 1 ≤ progress && finish ≤ t then rYes else if t < now then rNo else rWait
 
-/-- How long after the deadline a Pyth update still counts, and after how long an unsettled price market refunds. -/
-abbrev priceWindow : UInt64 := 120
-abbrev priceGrace : UInt64 := 86400
-
-/-- `price` is Pyth's i64 (as its 64-bit pattern): a negative one is unclear. `p - conf` and `p + conf` are taken
-without wrapping. An update from outside the window counts for nothing, until a day after `t`: then the market is
-unclear, so it refunds. -/
-@[inline] def readPrice (price conf pub p t now : UInt64) : UInt8 :=
-  if pub < t || t + priceWindow < pub || t + priceWindow < t then
-    (if t + priceGrace ≤ now && t ≤ t + priceGrace then rUnclear else rWait)
-  else if price ≥ 0x8000000000000000 then rUnclear
-  else if conf < price && p < price - conf then rYes
-  else if price + conf ≥ price && price + conf < p then rNo
-  else rUnclear
+/-- The 10-minute average against the threshold tick `k` (an i64), from Raydium's snapshots: the running sums
+`cS`, `cE` (i64, wrapping) at the last snapshot at or before `t − avgWindow` (time `tsS`, next one at `tsS1`) and at
+or before `t` (`tsE`, next `tsE1`). The sign of `cE − cS − k × (tsE − tsS)`, in wrapping 64-bit math, says whether
+the average tick is above `k` (times are u32 values, so nothing here nears 2^64). -/
+@[inline] def readPrice (cS cE k tsS tsS1 tsE tsE1 t : UInt64) : UInt8 :=
+  if !(tsS + avgWindow ≤ t && t < tsS1 + avgWindow && tsE ≤ t && t < tsE1) then rWait
+  else if tsE ≤ tsS then rUnclear
+  else
+    let x := cE - cS - k * (tsE - tsS)
+    if x == 0 then rUnclear else if x < 0x8000000000000000 then rYes else rNo
 
 /-! ## Small helpers -/
 
@@ -247,8 +273,12 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
     else
       SolanaM.require (← pubkeyEq (AccountView.ownerPtr subj) (d + oAux)) errBadSubject
       SolanaM.require (len ≥ 165) errBadSubject
-      let bal ← AccountView.readDataU64 subj 64
-      return readHolds bal th now t
+      -- a token account whose owner was changed away from the wallet holds nothing for it
+      if (← pubkeyEq (AccountView.dataPtr subj + 32) (d + oWallet)) then
+        let bal ← AccountView.readDataU64 subj 64
+        return readHolds bal th now t
+      else
+        return readHolds 0 th now t
   else if kind == kindPump then
     SolanaM.require (← keyIs (AccountView.ownerPtr subj) PUMP0 PUMP1 PUMP2 PUMP3) errBadSubject
     SolanaM.require (len ≥ 49) errBadSubject
@@ -265,26 +295,72 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
   else
     SolanaM.fail errBadSubject
 
-/-- The reading of a SOL price market from a Pyth price update. -/
-@[noinline] def readPyth (m upd : AccountView) (now : UInt64) : SolanaM UInt8 := do
-  SolanaM.require (← keyIs (AccountView.ownerPtr upd) PYTH0 PYTH1 PYTH2 PYTH3) errBadSubject
-  SolanaM.require ((← AccountView.dataLen upd) ≥ 101) errBadSubject
-  SolanaM.require ((← AccountView.readDataU64 upd 0) == discPyth) errBadSubject
-  SolanaM.require ((← AccountView.readDataU8 upd 40) == 1) errBadSubject           -- fully verified
-  SolanaM.require (← keyIs (AccountView.dataPtr upd + 41) FEED0 FEED1 FEED2 FEED3) errBadSubject
-  SolanaM.require ((← AccountView.readDataU32 upd 89) == 0xFFFFFFF8) errBadSubject -- exponent −8
-  let price ← AccountView.readDataU64 upd 73
-  let conf ← AccountView.readDataU64 upd 81
-  let pub ← AccountView.readDataU64 upd 93
-  let p ← AccountView.readDataU64 m oThreshold
+/-- Snapshot `i` of Raydium's ring: its time (u32) and running sum of tick × seconds (i64). -/
+@[inline] def obsTime (obs : AccountView) (i : UInt64) : SolanaM UInt64 := do
+  return (← AccountView.readDataU32 obs (51 + i * 44)).toUInt64
+
+@[inline] def obsCum (obs : AccountView) (i : UInt64) : SolanaM UInt64 :=
+  AccountView.readDataU64 obs (55 + i * 44)
+
+/-- The reading of a SOL price market from Raydium's SOL/USDC snapshots. The ring holds 100 snapshots; `idx` is the
+newest, so every other snapshot `i` is followed in time by `i + 1` (mod 100). The settler names `s` and `e`. -/
+@[noinline] def readRaydium (m obs : AccountView) (ix : Ptr) : SolanaM UInt8 := do
+  SolanaM.require (← keyIs (AccountView.keyPtr obs) OBS0 OBS1 OBS2 OBS3) errBadSubject
+  SolanaM.require (← keyIs (AccountView.ownerPtr obs) CLMM0 CLMM1 CLMM2 CLMM3) errBadSubject
+  SolanaM.require ((← AccountView.dataLen obs) == 4483) errBadSubject
+  SolanaM.require ((← AccountView.readDataU64 obs 0) == discObs) errBadSubject
+  SolanaM.require (← keyIs (AccountView.dataPtr obs + 19) POOL0 POOL1 POOL2 POOL3) errBadSubject
+  let idx := (← AccountView.readDataU8 obs 17).toUInt64 + (← AccountView.readDataU8 obs 18).toUInt64 * 256
+  let s := (← loadU8 ix 1).toUInt64
+  let e := (← loadU8 ix 2).toUInt64
+  SolanaM.require (s < 100 && e < 100 && s != idx && e != idx) errBadSubject
+  let s1 := if s == 99 then 0 else s + 1
+  let e1 := if e == 99 then 0 else e + 1
+  let k ← AccountView.readDataU64 m oThreshold
   let t ← AccountView.readDataU64 m oDeadline
-  return readPrice price conf pub p t now
+  return readPrice (← obsCum obs s) (← obsCum obs e) k (← obsTime obs s) (← obsTime obs s1) (← obsTime obs e)
+    (← obsTime obs e1) t
+
+/-! ## Token-2022 extensions
+
+A Token-2022 mint lists its extensions after byte 165 as (type u16, length u16, value). Refused: confidential
+transfers (4) and confidential mint/burn (24), which hide balances and supply from the public fields, and a
+permanent delegate (12), who can burn or move anyone's tokens. Up to eight extensions are read. -/
+
+@[noinline] def extStep (mint : AccountView) (cur len : UInt64) : SolanaM UInt64 := do
+  if len < cur + 4 then
+    return len
+  else
+    let lo ← AccountView.readDataU8 mint cur
+    let hi ← AccountView.readDataU8 mint (cur + 1)
+    let l0 ← AccountView.readDataU8 mint (cur + 2)
+    let l1 ← AccountView.readDataU8 mint (cur + 3)
+    if lo == 0 && hi == 0 then
+      return len
+    else
+      SolanaM.require (hi == 0 && lo != 4 && lo != 12 && lo != 24) errBadMint
+      return cur + 4 + l0.toUInt64 + l1.toUInt64 * 256
+
+@[noinline] def checkMintExts (mint : AccountView) : SolanaM Unit := do
+  let len ← AccountView.dataLen mint
+  if len > 82 then
+    SolanaM.require (len ≥ 166 && len ≤ 65536) errBadMint
+    SolanaM.require ((← AccountView.readDataU8 mint 165) == 1) errBadMint
+    let c1 ← extStep mint 166 len
+    let c2 ← extStep mint c1 len
+    let c3 ← extStep mint c2 len
+    let c4 ← extStep mint c3 len
+    let c5 ← extStep mint c4 len
+    let c6 ← extStep mint c5 len
+    let c7 ← extStep mint c6 len
+    let c8 ← extStep mint c7 len
+    SolanaM.require (c8 ≥ len) errBadMint
 
 /-! ## Instructions -/
 
 /-- Checks the subject of a new market and returns the aux key's source (or the market's own key when unused). -/
 @[noinline] def create (a0 : AccountView) (progId ix : Ptr) (ixLen : UInt64) : SolanaM Unit := do
-  SolanaM.require (ixLen == 64) Err.invalidInstructionData
+  SolanaM.require (ixLen == 72) Err.invalidInstructionData
   let m := a0
   let creator ← next m
   SolanaM.require (← AccountView.isSigner creator) Err.missingRequiredSignature
@@ -298,9 +374,14 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
   let closes ← loadU64 ix 8
   let deadline ← loadU64 ix 16
   let threshold ← loadU64 ix 24
+  let cap ← loadU64 ix 64
+  SolanaM.require (cap ≥ minBet) Err.invalidInstructionData
   let now ← nowUnix
-  -- The deadline is at most 366 days out, so every market can settle (and its time math never nears 2^64).
-  SolanaM.require (now < closes && closes ≤ deadline && deadline - now ≤ maxSpan) errBadTimes
+  -- Bets close at least `minGap` before the deadline, which is at most 366 days out, so every market can settle
+  -- (and its time math never nears 2^64).
+  let gap := if kind == kindPrice then avgWindow else minGap
+  SolanaM.require (now < closes && closes ≤ deadline && gap ≤ deadline - closes && deadline - now ≤ maxSpan)
+    errBadTimes
   let d := AccountView.dataPtr m
   if kind == kindBurn then
     let mint ← next creator
@@ -310,6 +391,7 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
     SolanaM.require ((← AccountView.readDataU8 mint 45) == 1) errBadSubject
     -- no mint authority, so the supply can only go down
     SolanaM.require ((← AccountView.readDataU32 mint 0) == 0) errMintAuthority
+    checkMintExts mint
     pubkeyCopy (d + oSubject) (AccountView.keyPtr mint)
     pubkeyCopy (d + oAux) (AccountView.ownerPtr mint)
   else if kind == kindHolds then
@@ -323,8 +405,12 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
     let ok ← isPda (AccountView.keyPtr ata) (ix + 32) 32 (AccountView.ownerPtr mint) 32 (AccountView.keyPtr mint) 32
       3 (ix + 2) ataProg
     SolanaM.require ok errBadSubject
+    SolanaM.require ((← AccountView.dataLen mint) ≥ 82) errBadSubject
+    SolanaM.require ((← AccountView.readDataU8 mint 45) == 1) errBadSubject
+    checkMintExts mint
     pubkeyCopy (d + oSubject) (AccountView.keyPtr ata)
     pubkeyCopy (d + oAux) (AccountView.ownerPtr mint)
+    pubkeyCopy (d + oWallet) (ix + 32)
   else if kind == kindPump then
     let curve ← next creator
     SolanaM.require (← keyIs (AccountView.ownerPtr curve) PUMP0 PUMP1 PUMP2 PUMP3) errBadSubject
@@ -346,10 +432,13 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
     pubkeyCopy (d + oSubject) (AccountView.keyPtr pool)
   else
     SolanaM.require (kind == kindPrice) Err.invalidInstructionData
+    -- the threshold is a Raydium tick, within ±maxTick
+    SolanaM.require (threshold ≤ maxTick || threshold ≥ 0 - maxTick) Err.invalidInstructionData
   AccountView.writeDataU8 m oKind kind
   AccountView.writeDataU64 m oCloses closes
   AccountView.writeDataU64 m oDeadline deadline
   AccountView.writeDataU64 m oThreshold threshold
+  AccountView.writeDataU64 m oCap cap
   AccountView.writeDataU64 m oBase (← AccountView.lamports m)
   AccountView.writeDataU64 m 0 magicMarket
 
@@ -365,10 +454,14 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
   SolanaM.require (← AccountView.isWritable bettor) Err.invalidAccountData
   let side ← loadU8 ix 1
   let amt ← loadU64 ix 8
-  SolanaM.require ((side == rYes || side == rNo) && amt > 0) Err.invalidInstructionData
+  SolanaM.require (side == rYes || side == rNo) Err.invalidInstructionData
+  SolanaM.require (amt ≥ minBet) errSmallBet
   SolanaM.require ((← AccountView.readDataU8 m oStatus) == 0) errSettled
   let now ← nowUnix
   SolanaM.require (now < (← AccountView.readDataU64 m oCloses)) errClosed
+  -- both pots together stay within the cap
+  let pots ← checkedAdd64 (← AccountView.readDataU64 m oYes) (← AccountView.readDataU64 m oNo)
+  SolanaM.require ((← checkedAdd64 pots amt) ≤ (← AccountView.readDataU64 m oCap)) errCap
   -- the result must not be known yet (price markets close before their deadline, so they can't be)
   let kind ← AccountView.readDataU8 m oKind
   if kind != kindPrice then
@@ -395,15 +488,21 @@ address of that program; no curve check is needed). `seeds` are up to three (poi
     AccountView.writeDataU64 m oNo (← checkedAdd64 (← AccountView.readDataU64 m oNo) amt)
     AccountView.writeDataU64 pos pNo (← checkedAdd64 (← AccountView.readDataU64 pos pNo) amt)
 
-@[noinline] def settle (a0 : AccountView) (progId : Ptr) (ixLen : UInt64) : SolanaM Unit := do
-  SolanaM.require (ixLen == 1) Err.invalidInstructionData
+@[noinline] def settle (a0 : AccountView) (progId ix : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  SolanaM.require (ixLen == 1 || ixLen == 3) Err.invalidInstructionData
   let m := a0
   let subj ← next m
   checkMarket m progId
   SolanaM.require ((← AccountView.readDataU8 m oStatus) == 0) errSettled
   let kind ← AccountView.readDataU8 m oKind
   let now ← nowUnix
-  let r ← if kind == kindPrice then readPyth m subj now else readSubject m subj now
+  let t ← AccountView.readDataU64 m oDeadline
+  -- a day after the deadline, any market refunds, whatever its subject account says (or whether it still exists)
+  let r ← if t + grace ≤ now then pure rUnclear
+    else if kind == kindPrice then (do
+      SolanaM.require (ixLen == 3) Err.invalidInstructionData
+      readRaydium m subj ix)
+    else readSubject m subj now
   SolanaM.require (r != rWait) errNotSettleable
   let y ← AccountView.readDataU64 m oYes
   let n ← AccountView.readDataU64 m oNo
@@ -479,7 +578,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   let op ← loadU8 ix.ptr 0
   if op == 0 then create a0 progId ix.ptr ix.len
   else if op == 1 then bet a0 progId ix.ptr ix.len
-  else if op == 2 then settle a0 progId ix.len
+  else if op == 2 then settle a0 progId ix.ptr ix.len
   else if op == 3 then claim a0 progId ix.len
   else if op == 4 then sweep a0 progId ix.len
   else SolanaM.fail Err.invalidInstructionData

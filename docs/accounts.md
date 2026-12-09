@@ -23,19 +23,25 @@ accounts are saved in [`fixtures/`](../fixtures) for the LiteSVM tests. "Offset"
   with the same first 165.
 - A closed ATA (owner System, no data) counts as balance 0.
 
-## 3. Pyth SOL/USD (price markets)
+## 3. Raydium SOL/USDC snapshots (price markets)
 
-- Account `7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE` (the sponsored SOL/USD feed), 134 bytes, owner the
-  Pyth receiver `rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ`, discriminator `22f123639d7ef4cd`.
-- `[40]` verification level (1 = Full; a Partial one is 2 bytes long, so everything after shifts: **refuse it**),
-  `[41..73]` feed ID (SOL/USD = `ef0d8b6f…80b56d`), `[73..81]` **price** (i64), `[81..89]` **confidence** (u64),
-  `[89..93]` exponent (i32, −8), `[93..101]` **publish time** (unix seconds).
-- Read today: $59.8883 ± $0.0169, 13 seconds old.
-- Anyone can post a verified update for a **past** time from Pyth's Hermes, so a market can always be settled
-  with the price at its deadline, even late. Accept any account that passes the checks (owner, discriminator,
-  Full, feed ID) with `publish_time` in `[T, T + 10 s]`.
-- Rule: YES if `price − conf > P`, NO if `price + conf < P`, otherwise refund (too close to call).
-- Edge: within the 10 s window a settler could pick the update that suits them. Keep the window short.
+- Pool `3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv` (Raydium CLMM `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK`,
+  WSOL/USDC, 0.04% fee; about $5.1M deposited and $12.6M traded a day when checked on 2026-12-09). Its
+  `observation_key` (pool `[201..233]`) is the snapshot account below.
+- Snapshot account `3Y695CuQ8AP4anbwAqiEBeQF9KxqHFr8piEwvw3UePnQ`, 4,483 bytes, owner the CLMM program,
+  discriminator `7aaec5358109a584`. `[8]` initialized, `[9..17]` recent epoch, `[17..19]` **index of the newest
+  snapshot** (u16), `[19..51]` **pool** (must be the pool above), then 100 snapshots of 44 bytes from `[51]`:
+  `[0..4]` **time** (u32 unix seconds), `[4..12]` **running sum of tick × seconds** (i64, wrapping), `[12..44]`
+  padding. The program pins the account address, owner, length, discriminator and pool.
+- The pool writes a snapshot on a swap that moves the tick, at least 15 s after the last one (about 29 s apart on
+  average when checked, covering about 47 minutes), with the tick from **before** that swap. Only Raydium's program
+  writes it. A tick is the price on a log scale: price = 1.0001^tick × 10^(9−6) USDC per SOL.
+- Rule: the settler names snapshots `s` and `e`. The program accepts them only if `s` is the last snapshot at or
+  before `T − 600` and `e` the last at or before `T` (each is followed in time by the next one in the ring, and
+  neither is the newest), which picks exactly one pair (`price_unique`). Then with `D = cum[e] − cum[s]` and
+  `dt = time[e] − time[s]`: YES if `D > k × dt` (the average tick is above the line `k`), NO if below, refund if
+  equal. `k` is stored as an i64 tick within ±443,636.
+- Read today: a 591 s average of tick −28,102.04, $60.20 per SOL.
 
 ## 4. pump.fun curves (graduation)
 
@@ -88,11 +94,15 @@ The program only sees accounts **as they are now**, not as they were at the dead
   settles the moment anyone shows it. Wallet holds work the other way round: NO settles the moment anyone
   shows the balance below the threshold before T.
 - **The other side settles after T** from the first settle call. Our bot calls settle at T; anyone else can too.
-- The honest edge: a change in the last second or two before T can be missed by a settle landing just after T.
-  Say it in the FAQ. DBC graduation is exact, using `finish_curve_timestamp`.
-- **SOL price is exact:** Pyth keeps history, so any past price can be posted and used.
+- Since the Stage 1 upgrade: a burn or pump.fun graduation is YES only if shown at or before T; after T it is NO
+  while it still hasn't happened, and a refund if it has (it can't be dated). Wallet balances are read only in the
+  60 s after T. DBC graduation is exact, using `finish_curve_timestamp`.
+- **SOL price:** the 10-minute average before T comes from snapshots written before T, so it is fixed at T; it
+  can be settled from the first snapshot after T until the window rolls out of the ring (about 40 minutes).
 
-## 9. Instruction layout (draft)
+## 9. Instruction layout (draft, from before the program was written)
+
+The layout the program actually uses is in the header of [`Program.lean`](../Program.lean).
 
 ### Market account (PDA `["mrkt", id]`, program-owned)
 
@@ -102,7 +112,7 @@ The program only sees accounts **as they are now**, not as they were at the dead
 | 8 | kind (1 burn, 2 SOL price, 3 wallet holds, 4 graduation), status (0 open, 1 YES, 2 NO, 3 refund), bump, venue (pump / DBC) |
 | 16 | deadline T (i64), bets close (i64) |
 | 32 | subject accounts: up to 4 addresses (mint, ATAs, curve or pool), checked at creation |
-| 160 | threshold (u64: supply N, balance A, or price P in Pyth units), threshold exponent |
+| 160 | threshold (u64: supply N, balance A, or for price markets a Raydium tick as an i64) |
 | 176 | YES pot, NO pot, paid out (u64 each), fee bps (u16) |
 | … | creator (for the rent refund), creation time |
 
@@ -116,7 +126,7 @@ YES stake, NO stake (u64), claimed (u8). A user may bet on both sides.
 |---|---|---|
 | 0 | `create` | kind, parameters, T; checks the subject accounts as in section 7; refuses burn markets on mints with a mint authority and markets whose result is already known |
 | 1 | `bet` | side, lamports; only before bets close, and (for one-way kinds) only while the result isn't known yet |
-| 2 | `settle` | reads the subject accounts (and the Pyth account for price markets) and sets YES / NO / refund by the rules above |
+| 2 | `settle` | reads the subject accounts (and Raydium's snapshots for price markets, naming two of them) and sets YES / NO / refund by the rules above |
 | 3 | `claim` | pays a winner `stake + stake × losingPot × (1 − fee) / winningPot`, or a full refund; marks the position claimed |
 | 4 | `sweep` | the fee to the treasury, once, after settling (never touches unclaimed winnings) |
 
@@ -127,4 +137,4 @@ Decided (2026-12-06):
 - Graduation venues: pump.fun and Meteora DBC.
 
 - **Fee: 2% of the losing pot**, fixed in the program. Winners never get back less than they bet.
-- Treasury: a Squads multisig vault, its address compiled in; created before the mainnet deploy.
+- Treasury: planned as a Squads multisig vault; for now a single wallet, `GPNMQfA6…`, compiled in.

@@ -191,7 +191,7 @@ theorem fee_le_vault {m : Market} (hI : m.Inv) (hs : m.feeSwept = false) : m.fee
 
 /-! ## Every instruction keeps the invariant -/
 
-theorem create_inv (c : Nat) : (create c).Inv where
+theorem create_inv (c k : Nat) : (create c k).Inv where
   nodup := List.nodup_nil
   outside := fun _ _ => rfl
   yesSum := rfl
@@ -220,7 +220,7 @@ theorem bet_inv {m m' : Market} {u side amt now r} (hI : m.Inv) (h : m.bet u sid
   unfold bet at h
   split at h
   · rename_i hc
-    obtain ⟨ho, -, -, -⟩ := hc
+    obtain ⟨ho, -, -, -, -⟩ := hc
     obtain ⟨hp0, hfs, hcl⟩ := hI.openClean ho
     injection h with h; subst h
     have hmem : u ∈ (m.betPost u side amt).bettors := by
@@ -351,11 +351,11 @@ theorem Step.inv {m m' : Market} (hI : m.Inv) : Step m m' → m'.Inv
 
 /-- Markets the program can reach: created, then any instructions. -/
 inductive Reachable : Market → Prop
-  | create (c : Nat) : Reachable (create c)
+  | create (c k : Nat) : Reachable (create c k)
   | step {m m'} : Reachable m → Step m m' → Reachable m'
 
 theorem Reachable.inv {m : Market} : Reachable m → m.Inv
-  | .create c => create_inv c
+  | .create c k => create_inv c k
   | .step h s => Step.inv h.inv s
 
 /-! ## The promises -/
@@ -448,7 +448,7 @@ theorem outcomeOf_no {m : Market} {r : Reading} :
 /-- **7. No betting on a known result:** a bet needs an open market, the clock before `closesAt`, and a chain
 reading of "not settleable yet". Settling needs the opposite reading, so no state allows both. -/
 theorem bet_requires {m m' : Market} {u side amt now r} (h : m.bet u side amt now r = some m') :
-    m.outcome = none ∧ now < m.closesAt ∧ r = .wait ∧ 0 < amt := by
+    m.outcome = none ∧ now < m.closesAt ∧ r = .wait ∧ minBet ≤ amt ∧ m.yesPot + m.noPot + amt ≤ m.cap := by
   unfold bet at h; split at h
   · rename_i hc; exact hc
   · cases h
@@ -483,6 +483,36 @@ theorem vault_moves {m m' : Market} (s : Step m m') :
     unfold sweep at h; split at h
     · injection h with h; subst h; rfl
     · cases h
+
+/-- Every instruction keeps the two pots within the cap: bets check it; nothing else touches the pots. -/
+theorem step_capped {m m' : Market} (s : Step m m') (ih : m.yesPot + m.noPot ≤ m.cap) :
+    m'.yesPot + m'.noPot ≤ m'.cap := by
+  cases s with
+  | bet u side amt now r h =>
+    have hc := (bet_requires h).2.2.2.2
+    unfold bet at h; split at h
+    · injection h with h; subst h
+      show (m.betPost u side amt).yesPot + (m.betPost u side amt).noPot ≤ m.cap
+      cases side <;> simp <;> omega
+    · cases h
+  | settle r h =>
+    unfold settle at h; split at h
+    · injection h with h; subst h; exact ih
+    · cases h
+  | claim u h =>
+    unfold claim at h; split at h
+    · injection h with h; subst h; exact ih
+    · cases h
+  | sweep h =>
+    unfold sweep at h; split at h
+    · injection h with h; subst h; exact ih
+    · cases h
+
+/-- **9. Capped:** the two pots together never pass the cap the market was opened with. -/
+theorem pots_le_cap {m : Market} (h : Reachable m) : m.yesPot + m.noPot ≤ m.cap := by
+  induction h with
+  | create c k => simp [create]
+  | step _ s ih => exact step_capped s ih
 
 /-- The fee is 2% of the losing pot, and only after a YES or NO settlement. -/
 theorem fee_is_two_percent {m : Market} :

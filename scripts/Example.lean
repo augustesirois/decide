@@ -3,7 +3,7 @@ open Decide Market
 
 /-- Alice bets 3 SOL on YES, Bob 1 SOL on YES, Carol 2 SOL on NO; the burn happens; everyone claims. -/
 def run : Option Market := do
-  let m := create 100
+  let m := create 100 100_000_000_000
   let m ← m.bet 1 .yes 3_000_000_000 10 .wait
   let m ← m.bet 2 .yes 1_000_000_000 11 .wait
   let m ← m.bet 3 .no  2_000_000_000 12 .wait

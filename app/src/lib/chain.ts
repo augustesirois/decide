@@ -17,10 +17,20 @@ export const DBC = new PublicKey('dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN')
 export const ATA_PROGRAM = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL')
 export const TOKEN = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
 export const TOKEN_2022 = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
-/** Pyth's sponsored SOL/USD price account: free, updated about once a minute. */
-export const PYTH_SOL = new PublicKey('7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE')
-export const PRICE_WINDOW = 120
-export const PRICE_GRACE = 86400
+/** Raydium's concentrated-liquidity program, its largest SOL/USDC pool, and that pool's snapshot ("observation")
+ * account: the pool's own price history, which SOL price markets settle from. */
+export const RAYDIUM_CLMM = new PublicKey('CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK')
+export const RAYDIUM_POOL = new PublicKey('3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv')
+export const RAYDIUM_OBS = new PublicKey('3Y695CuQ8AP4anbwAqiEBeQF9KxqHFr8piEwvw3UePnQ')
+/** Program.lean's timings: a price market averages the 10 minutes before its deadline (and its bets close before
+ * those 10 minutes start); a wallet balance is read in the 60 s after the deadline; any market unsettled a day after
+ * its deadline refunds. Other markets' bets close at least 5 minutes before. */
+export const AVG_WINDOW = 600
+export const HOLDS_WINDOW = 60
+export const GRACE = 86400
+export const MIN_GAP = 300
+/** The smallest bet, 0.01 SOL. */
+export const MIN_BET = 10_000_000n
 
 const rpc = (url: string) => new Connection(url, { commitment: 'confirmed', disableRetryOnRateLimit: false })
 
@@ -32,7 +42,7 @@ export const useRpc = (url: string) => {
 
 /* ---------- layouts (Program.lean) ---------- */
 
-export const MARKET_SIZE = 160
+export const MARKET_SIZE = 176
 export const POSITION_SIZE = 96
 const MAGIC_MARKET = 0x4b4d454449434544n
 const MAGIC_POSITION = 0x5350454449434544n
@@ -59,6 +69,10 @@ export interface Market {
   yes: bigint
   no: bigint
   paid: bigint
+  /** the most both pots may hold together */
+  cap: bigint
+  /** holds: the wallet that must own the token account */
+  wallet: PublicKey
   lamports: number
 }
 
@@ -92,6 +106,8 @@ export function decodeMarket(address: PublicKey, a: AccountInfo<Uint8Array>): Ma
     yes: u64(d, 104),
     no: u64(d, 112),
     paid: u64(d, 120),
+    cap: u64(d, 136),
+    wallet: key(d, 144),
     lamports: a.lamports,
   }
 }
@@ -131,47 +147,111 @@ export function quote(m: Pick<Market, 'yes' | 'no'>, side: 'yes' | 'no', amount:
 
 /* ---------- readers (Program.lean's, mirrored) ---------- */
 
+export function withTimeout(now: number, t: number, r: Reading): Reading {
+  return t + GRACE <= now ? 'unclear' : r
+}
 export function readBurn(supply: bigint, n: bigint, now: number, t: number): Reading {
-  return supply < n ? 'yes' : t <= now ? 'no' : 'wait'
+  if (now <= t) return supply < n ? 'yes' : 'wait'
+  return supply < n ? 'unclear' : 'no'
 }
 export function readHolds(bal: bigint, a: bigint, now: number, t: number): Reading {
-  if (now < t) return bal < a ? 'no' : 'wait'
+  if (now < t) return 'wait'
+  if (t + HOLDS_WINDOW < now) return 'unclear'
   return a <= bal ? 'yes' : 'no'
 }
 export function readPump(complete: boolean, now: number, t: number): Reading {
-  return complete ? 'yes' : t <= now ? 'no' : 'wait'
+  if (now <= t) return complete ? 'yes' : 'wait'
+  return complete ? 'unclear' : 'no'
 }
 export function readDbc(progress: number, finish: number, now: number, t: number): Reading {
-  return progress >= 1 && finish <= t ? 'yes' : t <= now ? 'no' : 'wait'
+  return progress >= 1 && finish <= t ? 'yes' : t < now ? 'no' : 'wait'
 }
 
-export function readPrice(price: bigint, conf: bigint, pub: number, p: bigint, t: number, now: number): Reading {
-  if (pub < t || t + PRICE_WINDOW < pub) return t + PRICE_GRACE <= now ? 'unclear' : 'wait'
-  if (price < 0n) return 'unclear'
-  if (p < price - conf) return 'yes'
-  if (price + conf < p) return 'no'
-  return 'unclear'
+/* ---------- SOL price: Raydium's snapshots ---------- */
+
+/** A Raydium tick as USDC per SOL: 1.0001^tick, times 10^(9 − 6) for the two tokens' decimals. */
+export const tickToUsd = (tick: number) => Math.pow(1.0001, tick) * 1e3
+/** The tick nearest a USDC price. */
+export const usdToTick = (usd: number) => Math.round(Math.log(usd / 1e3) / Math.log(1.0001))
+/** Raydium's largest tick; a price market's threshold is a tick within ±MAX_TICK. */
+export const MAX_TICK = 443_636
+/** A price market's threshold tick (stored as an i64). */
+export const thresholdTick = (m: Pick<Market, 'threshold'>) => Number(BigInt.asIntN(64, m.threshold))
+
+/** The pool's ring of 100 snapshots: time (u32) and running sum of tick × seconds (i64); `idx` is the newest. */
+export interface Snapshots {
+  idx: number
+  ts: number[]
+  cum: bigint[]
+}
+const OBS_DISC = 0x84a5098135c5ae7an
+export function decodeObs(d: Uint8Array | undefined): Snapshots | null {
+  if (!d || d.length !== 4483) return null
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength)
+  if (v.getBigUint64(0, true) !== OBS_DISC || !key(d, 19).equals(RAYDIUM_POOL)) return null
+  const ts: number[] = []
+  const cum: bigint[] = []
+  for (let i = 0; i < 100; i++) {
+    ts.push(v.getUint32(51 + i * 44, true))
+    cum.push(v.getBigInt64(55 + i * 44, true))
+  }
+  return { idx: v.getUint16(17, true), ts, cum }
 }
 
-export interface PythPrice {
-  price: bigint
-  conf: bigint
-  pub: number
-}
-export function decodePyth(d: Uint8Array | undefined): PythPrice | null {
-  if (!d || d.length < 101 || d[40] !== 1) return null
-  const v = new DataView(d.buffer, d.byteOffset)
-  return { price: v.getBigInt64(73, true), conf: v.getBigUint64(81, true), pub: Number(v.getBigInt64(93, true)) }
+const nextSnap = (i: number) => (i + 1) % 100
+/** The one snapshot at or before `x` whose successor in time is after `x` (never the newest). */
+function lastAt(o: Snapshots, x: number): number | null {
+  for (let i = 0; i < 100; i++) if (i !== o.idx && o.ts[i] <= x && x < o.ts[nextSnap(i)]) return i
+  return null
 }
 
-/** What the subject account says right now, as the program would read it. */
+/** The two snapshots a price market's settle names: the last at or before `t − AVG_WINDOW` and the last at or before
+ * `t`. Null until the snapshot after `t` exists, or once the window has rolled out of the ring. */
+export function priceSnaps(o: Snapshots, t: number): [number, number] | null {
+  const s = lastAt(o, t - AVG_WINDOW)
+  const e = lastAt(o, t)
+  return s === null || e === null ? null : [s, e]
+}
+
+/** The program's rule: YES if the average tick between the two snapshots is above the threshold tick `k`. */
+export function readPrice(o: Snapshots | null, k: number, t: number): Reading {
+  const se = o && priceSnaps(o, t)
+  if (!o || !se) return 'wait'
+  const [s, e] = se
+  const dt = o.ts[e] - o.ts[s]
+  if (dt <= 0) return 'unclear'
+  const x = o.cum[e] - o.cum[s] - BigInt(k) * BigInt(dt)
+  return x > 0n ? 'yes' : x < 0n ? 'no' : 'unclear'
+}
+
+/** The pool's average price over about the last `secs` seconds, in USDC per SOL (for display). */
+export function recentAverage(o: Snapshots | null, secs = AVG_WINDOW): number | null {
+  if (!o) return null
+  const e = o.idx
+  let s = e
+  for (let n = 0; n < 99; n++) {
+    const p = (s + 99) % 100
+    if (o.ts[p] === 0 || o.ts[p] > o.ts[s]) break
+    s = p
+    if (o.ts[e] - o.ts[s] >= secs) break
+  }
+  const dt = o.ts[e] - o.ts[s]
+  return dt > 0 ? tickToUsd(Number(o.cum[e] - o.cum[s]) / dt) : null
+}
+
+/** What the subject account says right now, as the program would read it (a day after the deadline: refund). */
 export function readSubject(m: Market, subj: AccountInfo<Uint8Array> | null, now: number): Reading {
+  return withTimeout(now, m.deadline, readSubjectNow(m, subj, now))
+}
+
+function readSubjectNow(m: Market, subj: AccountInfo<Uint8Array> | null, now: number): Reading {
   const d = subj?.data
   switch (m.kind) {
     case 'burn':
       return d && d.length >= 82 ? readBurn(u64(d, 36), m.threshold, now, m.deadline) : 'wait'
     case 'holds': {
-      const bal = d && d.length >= 165 ? u64(d, 64) : 0n
+      // a token account handed to another owner holds nothing for the wallet
+      const bal = d && d.length >= 165 && key(d, 32).equals(m.wallet) ? u64(d, 64) : 0n
       return readHolds(bal, m.threshold, now, m.deadline)
     }
     case 'pump':
@@ -180,11 +260,8 @@ export function readSubject(m: Market, subj: AccountInfo<Uint8Array> | null, now
       return d && d.length === 424
         ? readDbc(d[308], Number(u64(d, 344)), now, m.deadline)
         : 'wait'
-    case 'price': {
-      const px = decodePyth(d)
-      if (!px) return now >= m.deadline + PRICE_GRACE ? 'unclear' : 'wait'
-      return readPrice(px.price, px.conf, px.pub, m.threshold, m.deadline, now)
-    }
+    case 'price':
+      return readPrice(decodeObs(d), thresholdTick(m), m.deadline)
   }
 }
 
@@ -238,8 +315,8 @@ export interface Subject {
   balance?: bigint
   /** pump: complete; dbc: migration progress >= 1 */
   graduated?: boolean
-  /** price: Pyth's latest SOL price */
-  pyth?: PythPrice | null
+  /** price: SOL's average price over the last 10 minutes, in USDC */
+  avg?: number | null
   reading: Reading
 }
 
@@ -260,7 +337,7 @@ export async function resolveSubject(m: Market, subj: AccountInfo<Uint8Array> | 
     return { mint: d && d.length === 424 ? key(d, 136) : null, graduated: !!d && d.length === 424 && d[308] >= 1, reading }
   }
   if (m.kind === 'price') {
-    return { mint: null, pyth: decodePyth(d), reading }
+    return { mint: null, avg: recentAverage(decodeObs(d)), reading }
   }
   if (m.kind === 'pump') {
     return { mint: await pumpMint(m.subject), graduated: !!d && d.length >= 49 && d[48] !== 0, reading }
@@ -331,11 +408,13 @@ export interface CreateArgs {
   bump?: number
   /** burn: [mint]; holds: [ata, mint]; pump: [curve]; dbc: [pool]; price: [] */
   extra: PublicKey[]
+  /** the most both pots may hold together, in lamports */
+  cap: bigint
 }
 
 export async function createMarketIxs(creator: PublicKey, market: Keypair, a: CreateArgs) {
   const rent = await connection.getMinimumBalanceForRentExemption(MARKET_SIZE)
-  const data = new Uint8Array(64)
+  const data = new Uint8Array(72)
   data[0] = 0
   data[1] = KIND_CODE[a.kind]
   data[2] = a.bump ?? 0
@@ -343,6 +422,7 @@ export async function createMarketIxs(creator: PublicKey, market: Keypair, a: Cr
   data.set(le64(a.deadline), 16)
   data.set(le64(a.threshold), 24)
   if (a.key) data.set(a.key.toBytes(), 32)
+  data.set(le64(a.cap), 64)
   return [
     SystemProgram.createAccount({
       fromPubkey: creator,
@@ -398,14 +478,20 @@ export function betIx(
   })
 }
 
-export function settleIx(m: Pick<Market, 'address'>, subject: PublicKey) {
+/** A settle. A price market names the two Raydium snapshots that bound its average, read from `subjData` (once a
+ * day has passed after the deadline it refunds without them). */
+export function settleIx(m: Pick<Market, 'address' | 'kind' | 'deadline'>, subject: PublicKey, subjData?: Uint8Array) {
+  const se = m.kind === 'price' ? (() => {
+    const o = decodeObs(subjData)
+    return o && priceSnaps(o, m.deadline)
+  })() : null
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
       { pubkey: m.address, isSigner: false, isWritable: true },
       { pubkey: subject, isSigner: false, isWritable: false },
     ],
-    data: Buffer.from([2]),
+    data: Buffer.from(se ? [2, se[0], se[1]] : [2]),
   })
 }
 
@@ -442,10 +528,13 @@ const CUSTOM: Record<number, string> = {
   5: 'Already claimed',
   6: 'Nothing to claim',
   7: 'That account isn’t the one this market reads',
-  8: 'Pick a deadline between now and 366 days out',
+  8: 'Bets must close at least 5 minutes before a deadline at most 366 days out',
   9: 'Fee already sent',
   10: 'That token can still be minted',
   11: 'Only the Decide wallet can open markets for now',
+  12: 'That token has an extension that can move or hide balances',
+  13: 'The smallest bet is 0.01 SOL',
+  14: 'This market is full: the pots have reached its cap',
 }
 
 export function explainError(e: unknown): string {

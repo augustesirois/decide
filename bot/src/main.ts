@@ -1,9 +1,12 @@
 /**
  * Decide settle bot. Anyone can settle a Decide market; this just does it on time.
  *
- * - Every minute: reads all markets, settles the ones whose subject has an answer, sends any unsent 2% fee.
- * - Every few seconds around a SOL price market's deadline: watches Pyth's free SOL/USD account and settles as soon
- *   as it shows a price from the first two minutes after the deadline (the program refuses later ones).
+ * - Every minute: reads all markets, settles the ones whose subject has an answer, sends any unsent 2% fee, and
+ *   refunds any market a day past its deadline.
+ * - Every few seconds around a market's deadline: settles a burn or graduation YES before the deadline, NO right after
+ *   it, and a wallet-hold market in the minute after it.
+ * - SOL price markets settle from Raydium's SOL/USDC snapshots once the first one after the deadline exists; the
+ *   every-minute loop does it well inside the ~40 minutes before the window rolls out of the pool's history.
  *
  * The program checks everything itself, so this bot can't choose a result; at worst it is late, and then anyone
  * can settle by hand, or a price market refunds a day after its deadline.
@@ -12,7 +15,7 @@
  * mainnet RPC), DRY_RUN=1 (simulate only), PRIORITY (micro-lamports per compute unit, default 50000).
  */
 import { ComputeBudgetProgram, Keypair, TransactionMessage, VersionedTransaction, type AccountInfo } from '@solana/web3.js'
-import { PYTH_SOL, connection, explainError, fetchAccounts, fetchMarkets, settleIx, sweepIx, useRpc, type Market } from '../../app/src/lib/chain.ts'
+import { connection, explainError, fetchAccounts, fetchMarkets, settleIx, sweepIx, useRpc, type Market } from '../../app/src/lib/chain.ts'
 import { hot, plan, subjectOf, type Action } from './plan.ts'
 
 const RPC = process.env.RPC_URL || 'https://api.mainnet-beta.solana.com'
@@ -42,7 +45,7 @@ async function act(a: Action) {
   const what = `${a.settle ? 'settle' : ''}${a.settle && a.sweep ? '+' : ''}${a.sweep ? 'sweep' : ''}`
   try {
     const ixs = [ComputeBudgetProgram.setComputeUnitLimit({ units: 10_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY })]
-    if (a.settle) ixs.push(settleIx(a.m, subjectOf(a.m)))
+    if (a.settle) ixs.push(settleIx(a.m, subjectOf(a.m), a.subj))
     if (a.sweep) ixs.push(sweepIx(a.m))
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed')
     const tx = new VersionedTransaction(new TransactionMessage({ payerKey: bot.publicKey, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message())
@@ -50,7 +53,7 @@ async function act(a: Action) {
     const sim = await connection.simulateTransaction(tx, { sigVerify: false })
     if (sim.value.err) {
       log(`${short(a.m)} ${a.m.kind} ${what} (${a.why}) not sent: ${explainError(JSON.stringify(sim.value.err))} ${JSON.stringify(sim.value.err)}`)
-      busy.set(id, Date.now() + (a.m.kind === 'price' ? FAST_MS : SLOW_MS))
+      busy.set(id, Date.now() + FAST_MS)
       return
     }
     if (DRY) {
@@ -87,9 +90,7 @@ async function slow() {
 async function fast() {
   const h = hot(markets, nowSec())
   if (!h.length) return
-  const pyth = await connection.getAccountInfo(PYTH_SOL)
-  const subj = new Map([[PYTH_SOL.toBase58(), pyth ? { ...pyth, data: new Uint8Array(pyth.data) } : null]])
-  for (const a of plan(h, subj, nowSec())) await act(a)
+  for (const a of plan(h, await readSubjects(h), nowSec())) await act(a)
 }
 
 function loop(f: () => Promise<void>, ms: number, name: string) {

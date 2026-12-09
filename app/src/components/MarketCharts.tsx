@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { fetchPotHistory, demoPotHistory, type PotPoint } from '../lib/history'
 import { fetchSolPrices, type Range } from '../lib/prices'
 import { DEMO, usePoll, type MarketView } from '../lib/data'
+import { thresholdTick, tickToUsd } from '../lib/chain'
 import { sol, when } from '../lib/format'
 import { LineChart, type Pt } from './Chart'
 import { spring } from './ui'
@@ -44,7 +45,7 @@ export function MarketCharts({ v, now }: { v: MarketView; now: number }) {
     return { pts, pots }
   }, [hist.data, tick, v.m.status, v.m.closes, v.m.yes, v.m.no])
 
-  const target = Number(v.m.threshold) / 1e8
+  const target = tickToUsd(thresholdTick(v.m))
 
   return (
     <div className="card rounded-[16px] p-5">
@@ -74,7 +75,7 @@ export function MarketCharts({ v, now }: { v: MarketView; now: number }) {
       <p className="mt-1.5 text-sm text-muted">
         {tab === 'odds'
           ? 'After each bet, read from the market’s transactions.'
-          : `Pyth’s price at ${when(v.m.deadline)} decides. Chart from CoinGecko.`}
+          : `SOL’s average on Raydium over the 10 minutes before ${when(v.m.deadline)} decides. Chart from CoinGecko.`}
       </p>
 
       <div className="mt-5">

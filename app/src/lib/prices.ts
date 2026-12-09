@@ -7,7 +7,7 @@ const GRAIN: Record<Range, number> = { '1D': 300, '1W': 3600, '1M': 21600 }
 
 const memo = new Map<Range, { at: number; pts: Pt[] }>()
 
-/** SOL/USD over a range, for the chart only: markets settle from Pyth on chain, never from this. CoinGecko first,
+/** SOL/USD over a range, for the chart only: markets settle from Raydium's snapshots on chain, never from this. CoinGecko first,
  * Coinbase if CoinGecko is rate-limited or down. Cached for a minute. */
 export async function fetchSolPrices(range: Range): Promise<Pt[]> {
   const hit = memo.get(range)

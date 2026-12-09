@@ -9,7 +9,8 @@ import Decide.Resolve
 promises are proven on: unbounded numbers. This file proves the two meet where the money is decided:
 
 * each market's reader in the program gives the same reading as the model's rule, on the same numbers
-  (`burn_agrees`, `holds_agrees`, `pump_agrees`, `dbc_agrees`, `price_agrees`);
+  (`burn_agrees`, `holds_agrees`, `pump_agrees`, `dbc_agrees`, `price_agrees`), and so does the one-day
+  refund test (`timeout_agrees`; `settle` makes that test before reading the subject account);
 * when the program's `payoutOf` returns an amount, it is exactly the model's `payout` for that position
   (`payoutOf_agrees`), so the 64-bit fee, share and sum don't round or wrap differently.
 
@@ -35,23 +36,36 @@ def status : Outcome → UInt8
 
 /-! ## Readers -/
 
+/-- The 64-bit sum `t + k` equals the true sum for any deadline at least a day below the 64-bit limit (every real
+one: deadlines are at most 366 days out). -/
+theorem add_toNat {t : UInt64} {k : Nat} (hk : k ≤ 86400) (ht : t.toNat + 86400 < 2 ^ 64) :
+    (t + k.toUInt64).toNat = t.toNat + k := by
+  rw [UInt64.toNat_add]; simp; omega
+
+theorem timeout_agrees (now t : UInt64) (r : Reading) (ht : t.toNat + 86400 < 2 ^ 64) :
+    Program.withTimeout now t (code r) = code (withTimeout now.toNat t.toNat r) := by
+  have hg : (t + Program.grace).toNat = t.toNat + 86400 := add_toNat (k := 86400) (by decide) ht
+  unfold Program.withTimeout Decide.withTimeout Decide.grace
+  by_cases h : t.toNat + 86400 ≤ now.toNat <;> simp [UInt64.le_iff_toNat_le, hg, h, code]
+
 theorem burn_agrees (supply n now t : UInt64) :
     Program.readBurn supply n now t = code (readBurn supply.toNat n.toNat now.toNat t.toNat) := by
   unfold Program.readBurn Decide.readBurn
-  by_cases h1 : supply.toNat < n.toNat <;> by_cases h2 : t.toNat ≤ now.toNat <;>
+  by_cases h1 : supply.toNat < n.toNat <;> by_cases h2 : now.toNat ≤ t.toNat <;>
     simp [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, h1, h2, code]
 
-theorem holds_agrees (bal a now t : UInt64) :
+theorem holds_agrees (bal a now t : UInt64) (ht : t.toNat + 86400 < 2 ^ 64) :
     Program.readHolds bal a now t = code (readHolds bal.toNat a.toNat now.toNat t.toNat) := by
-  unfold Program.readHolds Decide.readHolds
-  by_cases h1 : now.toNat < t.toNat <;> by_cases h2 : bal.toNat < a.toNat <;>
+  have hw : (t + Program.holdsWindow).toNat = t.toNat + 60 := add_toNat (k := 60) (by decide) ht
+  unfold Program.readHolds Decide.readHolds Decide.holdsWindow
+  by_cases h1 : now.toNat < t.toNat <;> by_cases h2 : t.toNat + 60 < now.toNat <;>
     by_cases h3 : a.toNat ≤ bal.toNat <;>
-    simp [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, h1, h2, h3, code] <;> omega
+    simp [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, hw, h1, h2, h3, code]
 
 theorem pump_agrees (complete : Bool) (now t : UInt64) :
     Program.readPump complete now t = code (readPump complete now.toNat t.toNat) := by
   unfold Program.readPump Decide.readPump
-  cases complete <;> by_cases h : t.toNat ≤ now.toNat <;> simp [UInt64.le_iff_toNat_le, h, code]
+  cases complete <;> by_cases h : now.toNat ≤ t.toNat <;> simp [UInt64.le_iff_toNat_le, h, code]
 
 theorem dbc_agrees (progress : UInt8) (finish now t : UInt64) :
     Program.readDbc progress finish now t =
@@ -59,89 +73,93 @@ theorem dbc_agrees (progress : UInt8) (finish now t : UInt64) :
   unfold Program.readDbc Decide.readDbc
   have hp : (1 ≤ progress) ↔ 1 ≤ progress.toNat := UInt8.le_iff_toNat_le
   by_cases h1 : 1 ≤ progress.toNat <;> by_cases h2 : finish.toNat ≤ t.toNat <;>
-    by_cases h3 : t.toNat ≤ now.toNat <;>
-    simp [UInt64.le_iff_toNat_le, hp, h1, h2, h3, code]
+    by_cases h3 : t.toNat < now.toNat <;>
+    simp [UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hp, h1, h2, h3, code]
 
-/-- Pyth's price is an i64; the program holds its 64-bit pattern. As a signed number: -/
+/-- An i64 (a Raydium tick or running sum); the program holds its 64-bit pattern. As a signed number: -/
 def signed (x : UInt64) : Int := if x.toNat < 2 ^ 63 then x.toNat else (x.toNat : Int) - 2 ^ 64
 
-/-- For any deadline at least a day below the 64-bit limit (every real one: deadlines are at most 366 days out). -/
-theorem price_agrees (price conf pub p t now : UInt64) (ht : t.toNat + 86400 < 2 ^ 64) :
-    Program.readPrice price conf pub p t now =
-      code (readPrice (signed price) conf.toNat pub.toNat p.toNat t.toNat now.toNat) := by
-  have hpr := price.toNat_lt_size
-  have hcf := conf.toNat_lt_size
-  have hp := p.toNat_lt_size
-  simp only [UInt64.size] at hpr hcf hp
-  have hw120 : (t + Program.priceWindow).toNat = t.toNat + 120 := by
-    rw [UInt64.toNat_add]; simp [Program.priceWindow]; omega
-  have hg : (t + Program.priceGrace).toNat = t.toNat + 86400 := by
-    rw [UInt64.toNat_add]; simp [Program.priceGrace]; omega
-  unfold Program.readPrice Decide.readPrice signed Decide.priceWindow Decide.priceGrace
-  by_cases hw : pub.toNat < t.toNat ∨ t.toNat + 120 < pub.toNat
-  · have : (pub < t || t + Program.priceWindow < pub || t + Program.priceWindow < t) = true := by
-      simp [UInt64.lt_iff_toNat_lt, hw120]; omega
-    have hlate : (t + Program.priceGrace ≤ now && t ≤ t + Program.priceGrace) =
-        decide (t.toNat + 86400 ≤ now.toNat) := by
-      have h2 : t ≤ t + Program.priceGrace := by rw [UInt64.le_iff_toNat_le, hg]; omega
-      simp [UInt64.le_iff_toNat_le, hg, h2]
-    rw [ite_eq_left this, hlate]
-    by_cases hn : t.toNat + 86400 ≤ now.toNat <;> simp [hw, hn, code]
-  have hw' : (pub < t || t + Program.priceWindow < pub || t + Program.priceWindow < t) = false := by
-    simp [UInt64.lt_iff_toNat_lt, hw120]; omega
-  simp only [hw', hw, Bool.false_eq_true, ite_false]
-  by_cases hneg : 2 ^ 63 ≤ price.toNat
-  · have h1 : price ≥ 0x8000000000000000 := by
-      show (0x8000000000000000 : UInt64) ≤ price
-      rw [UInt64.le_iff_toNat_le]; simp; omega
-    have h3 : ¬ (price.toNat < 2 ^ 63) := by omega
-    simp only [h1, h3, ite_true, ite_false]
-    split
-    · rfl
-    · exfalso; omega
-  have h1 : ¬ (price ≥ 0x8000000000000000) := by
-    show ¬ ((0x8000000000000000 : UInt64) ≤ price)
-    rw [UInt64.le_iff_toNat_le]; simp; omega
-  have h3 : price.toNat < 2 ^ 63 := by omega
-  simp only [h1, h3, ite_true, ite_false]
-  have hnn : ¬ ((price.toNat : Int) < 0) := by omega
-  simp only [hnn, ite_false]
-  -- the YES test
-  by_cases hy : (p.toNat : Int) < (price.toNat : Int) - conf.toNat
-  · have hc : conf < price := by rw [UInt64.lt_iff_toNat_lt]; omega
-    have hs : (price - conf).toNat = price.toNat - conf.toNat :=
-      UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega)
-    have hpp : p < price - conf := by rw [UInt64.lt_iff_toNat_lt, hs]; omega
-    simp [hc, hpp, hy, code]
-  have hyes : (conf < price && p < price - conf) = false := by
-    by_cases hc : conf < price
-    · have hs : (price - conf).toNat = price.toNat - conf.toNat :=
-        UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt hc)
-      have : ¬ (p < price - conf) := by
-        rw [UInt64.lt_iff_toNat_lt, hs]; rw [UInt64.lt_iff_toNat_lt] at hc; omega
-      simp [hc, this]
-    · simp [hc]
-  simp only [hyes, hy, Bool.false_eq_true, ite_false]
-  -- the NO test
-  by_cases hn : (price.toNat : Int) + conf.toNat < p.toNat
-  · have hsum : (price + conf).toNat = price.toNat + conf.toNat := by
-      rw [UInt64.toNat_add]; omega
-    have ha : price + conf ≥ price := by
-      show price ≤ price + conf; rw [UInt64.le_iff_toNat_le, hsum]; omega
-    have hb : price + conf < p := by rw [UInt64.lt_iff_toNat_lt, hsum]; omega
-    simp [ha, hb, hn, code]
-  have hno : (decide (price + conf ≥ price) && decide (price + conf < p)) = false := by
-    by_cases hov : price.toNat + conf.toNat < 2 ^ 64
-    · have hsum : (price + conf).toNat = price.toNat + conf.toNat := by
-        rw [UInt64.toNat_add]; omega
-      have : ¬ (price + conf < p) := by rw [UInt64.lt_iff_toNat_lt, hsum]; omega
-      simp [this]
-    · have hsum : (price + conf).toNat = price.toNat + conf.toNat - 2 ^ 64 := by
-        rw [UInt64.toNat_add]; omega
-      have : ¬ (price + conf ≥ price) := by
-        show ¬ (price ≤ price + conf); rw [UInt64.le_iff_toNat_le, hsum]; omega
-      simp [this]
-  simp [hno, hn, code]
+/-- Wrapping 64-bit math gets the sign right: if `D` is the true sum (equal to `cE − cS` up to wrap-around) and
+`D − k × dt` is within ±2^63, then the wrapped `cE − cS − k × dt` is 0, or below 2^63, exactly when `D − k × dt` is
+0, or not negative. -/
+theorem wrap_sign (cE cS k dt : UInt64) (D : Int)
+    (hD : (D - (signed cE - signed cS)) % 2 ^ 64 = 0)
+    (hlo : -(2 ^ 63) < D - signed k * (dt.toNat : Int)) (hhi : D - signed k * (dt.toNat : Int) < 2 ^ 63) :
+    (cE - cS - k * dt = 0 ↔ D - signed k * (dt.toNat : Int) = 0) ∧
+    (cE - cS - k * dt < 0x8000000000000000 ↔ 0 ≤ D - signed k * (dt.toNat : Int)) := by
+  have hX : (cE - cS - k * dt).toNat =
+      (2 ^ 64 - (k.toNat * dt.toNat % 2 ^ 64) + (2 ^ 64 - cS.toNat + cE.toNat) % 2 ^ 64) % 2 ^ 64 := by
+    rw [UInt64.toNat_sub, UInt64.toNat_mul, UInt64.toNat_sub]
+  have ha := cE.toNat_lt_size
+  have hb := cS.toNat_lt_size
+  have hk := k.toNat_lt_size
+  simp only [UInt64.size] at ha hb hk
+  have hkd : signed k * (dt.toNat : Int) =
+      ((k.toNat * dt.toNat : Nat) : Int) - (if k.toNat < 2 ^ 63 then 0 else 2 ^ 64 * (dt.toNat : Int)) := by
+    unfold signed; split <;> push_cast <;> simp [Int.sub_mul]
+  rw [hkd] at hlo hhi ⊢
+  generalize k.toNat * dt.toNat = m at hX hlo hhi ⊢
+  rw [← UInt64.toNat_inj, UInt64.lt_iff_toNat_lt]
+  generalize (cE - cS - k * dt).toNat = x at hX ⊢
+  simp only [UInt64.toNat_zero]
+  unfold signed at hD
+  constructor <;> split at hD <;> split at hD <;> split at hlo <;> split at hhi <;> simp_all <;> omega
+
+/-- The program's price reader is the model's rule, for snapshot times below 2^32 (they are u32 values), a deadline
+below 2^63, and a true window sum `D` whose distance from `k × dt` fits in an i64 (Raydium's ticks are within
+±443,636 and a window spans well under 2^32 seconds, so it does by a wide margin). -/
+theorem price_agrees (cS cE k tsS tsS1 tsE tsE1 t : UInt64) (D : Int)
+    (h1 : tsS.toNat < 2 ^ 32) (h2 : tsS1.toNat < 2 ^ 32) (h3 : tsE.toNat < 2 ^ 32) (h4 : tsE1.toNat < 2 ^ 32)
+    (ht : t.toNat < 2 ^ 63)
+    (hD : (D - (signed cE - signed cS)) % 2 ^ 64 = 0)
+    (hlo : -(2 ^ 63) < D - signed k * ((tsE.toNat - tsS.toNat : Nat) : Int))
+    (hhi : D - signed k * ((tsE.toNat - tsS.toNat : Nat) : Int) < 2 ^ 63) :
+    Program.readPrice cS cE k tsS tsS1 tsE tsE1 t =
+      code (readPrice D (signed k) tsS.toNat tsS1.toNat tsE.toNat tsE1.toNat t.toNat) := by
+  have hS : (tsS + Program.avgWindow).toNat = tsS.toNat + 600 := by
+    rw [UInt64.toNat_add]; simp [Program.avgWindow]; omega
+  have hS1 : (tsS1 + Program.avgWindow).toNat = tsS1.toNat + 600 := by
+    rw [UInt64.toNat_add]; simp [Program.avgWindow]; omega
+  unfold Program.readPrice Decide.readPrice Decide.avgWindow
+  by_cases hw : tsS.toNat + 600 ≤ t.toNat ∧ t.toNat < tsS1.toNat + 600 ∧ tsE.toNat ≤ t.toNat ∧ t.toNat < tsE1.toNat
+  case neg =>
+    have : (!(tsS + Program.avgWindow ≤ t && t < tsS1 + Program.avgWindow && tsE ≤ t && t < tsE1)) = true := by
+      simp [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, hS, hS1]; omega
+    simp [this, hw, code]
+  have hw' : (!(tsS + Program.avgWindow ≤ t && t < tsS1 + Program.avgWindow && tsE ≤ t && t < tsE1)) = false := by
+    simp [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, hS, hS1]; omega
+  have hwn : ¬ ¬ (tsS.toNat + 600 ≤ t.toNat ∧ t.toNat < tsS1.toNat + 600 ∧ tsE.toNat ≤ t.toNat ∧
+      t.toNat < tsE1.toNat) := fun h => h hw
+  simp only [hw', hwn, Bool.false_eq_true, ite_false]
+  by_cases hle : tsE.toNat ≤ tsS.toNat
+  · have : tsE ≤ tsS := UInt64.le_iff_toNat_le.mpr hle
+    simp [this, hle, code]
+  have hle' : ¬ (tsE ≤ tsS) := by rw [UInt64.le_iff_toNat_le]; exact hle
+  simp only [hle', hle, ite_false]
+  have hdt : (tsE - tsS).toNat = tsE.toNat - tsS.toNat :=
+    UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
+  rw [← hdt] at hlo hhi
+  obtain ⟨hz, hpos⟩ := wrap_sign cE cS k (tsE - tsS) D hD hlo hhi
+  rw [← hdt]
+  generalize hv : D - signed k * ((tsE - tsS).toNat : Int) = v at hz hpos
+  by_cases e0 : cE - cS - k * (tsE - tsS) = 0
+  · have : v = 0 := hz.mp e0
+    have ha : ¬ (signed k * ((tsE - tsS).toNat : Int) < D) := by omega
+    have hb : ¬ (D < signed k * ((tsE - tsS).toNat : Int)) := by omega
+    simp [e0, ha, hb, code]
+  have hv0 : v ≠ 0 := fun h => e0 (hz.mpr h)
+  have hb0 : (cE - cS - k * (tsE - tsS) == 0) = false := by simp [e0]
+  simp only [hb0, Bool.false_eq_true, ite_false]
+  by_cases hl : cE - cS - k * (tsE - tsS) < 0x8000000000000000
+  · have : 0 < v := by have := hpos.mp hl; omega
+    have ha : signed k * ((tsE - tsS).toNat : Int) < D := by omega
+    simp [hl, ha, code]
+  · have : v < 0 := by
+      have : ¬ (0 ≤ v) := fun h => hl (hpos.mpr h)
+      omega
+    have ha : ¬ (signed k * ((tsE - tsS).toNat : Int) < D) := by omega
+    have hb : D < signed k * ((tsE - tsS).toNat : Int) := by omega
+    simp [hl, ha, hb, code]
 
 /-! ## Payouts -/
 

@@ -1,7 +1,10 @@
 import { PublicKey } from '@solana/web3.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  PYTH_SOL,
+  RAYDIUM_OBS,
+  thresholdTick,
+  tickToUsd,
+  usdToTick,
   TREASURY,
   fetchAccounts,
   fetchMarket,
@@ -95,8 +98,10 @@ function demoMarkets(): Market[] {
     kind,
     status,
     swept: false,
-    closes: now + dl,
+    closes: now + dl - 600,
     deadline: now + dl,
+    cap: 1000n * 1_000_000_000n,
+    wallet: new PublicKey(subject),
     subject: new PublicKey(subject),
     aux: PublicKey.default,
     threshold,
@@ -111,7 +116,7 @@ function demoMarkets(): Market[] {
     mk(3, 'dbc', 'JCfBBiozpnVcGJsvmwSoS56M639TpFMsGp8reMLbvqrZ', 0n, 1.5, 1.1, 40 * 60),
     mk(4, 'pump', 'G47HyyLActDKyJAbBRjFTzE17XURdYWLLzGzStiSvaHM', 0n, 4, 2.5, 86400),
     mk(5, 'burn', 'B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111', 999_000_000_000_000n, 6, 2, -3600, 'yes'),
-    { ...mk(6, 'price', '7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE', 6_500_000_000n, 5.5, 8.2, 6 * 3600), closes: now + 5 * 3600 },
+    { ...mk(6, 'price', RAYDIUM_OBS.toBase58(), BigInt.asUintN(64, BigInt(usdToTick(65))), 5.5, 8.2, 6 * 3600), closes: now + 5 * 3600 },
   ]
 }
 
@@ -141,7 +146,7 @@ export function usePositions(owner: PublicKey | null, market?: PublicKey) {
 export const canCreate = (k: PublicKey | null) => !!k && k.equals(TREASURY)
 
 /** The account a market's settle reads. */
-export const settleSubject = (m: Market): PublicKey => (m.kind === 'price' ? PYTH_SOL : m.subject)
+export const settleSubject = (m: Market): PublicKey => (m.kind === 'price' ? RAYDIUM_OBS : m.subject)
 
 /** The question a market asks, in parts so the ticker can be styled. */
 export function question(v: MarketView): { before: string; ticker?: string; after: string } {
@@ -161,7 +166,11 @@ export function question(v: MarketView): { before: string; ticker?: string; afte
     case 'dbc':
       return { before: 'Will', ticker, after: 'graduate?' }
     case 'price':
-      return { before: 'Will SOL be above', ticker: '$' + (Number(m.threshold) / 1e8).toLocaleString('en-US'), after: '?' }
+      return {
+        before: 'Will SOL average above',
+        ticker: '$' + tickToUsd(thresholdTick(m)).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        after: '?',
+      }
   }
 }
 

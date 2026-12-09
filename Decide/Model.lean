@@ -39,9 +39,14 @@ theorem feeOf_le (l : Nat) : feeOf l ≤ l := by
   unfold feeOf; exact Nat.le_trans (Nat.div_le_div_right (Nat.mul_le_mul_left l (by decide : 200 ≤ 10000)))
     (by rw [Nat.mul_div_cancel _ (by decide)]; exact Nat.le_refl l)
 
+/-- The smallest bet: 0.01 SOL, so every payout is above the rent-exempt minimum of an empty wallet. -/
+abbrev minBet : Nat := 10000000
+
 structure Market where
   /-- Bets are accepted while the clock is before this. -/
   closesAt : Nat
+  /-- The most the two pots may hold together, set when the market is opened. -/
+  cap : Nat
   /-- `none` while the market is open. -/
   outcome : Option Outcome
   yesPot : Nat
@@ -58,8 +63,8 @@ structure Market where
 namespace Market
 
 /-- A new market. -/
-def create (closesAt : Nat) : Market :=
-  ⟨closesAt, none, 0, 0, 0, 0, false, [], fun _ => Pos.empty⟩
+def create (closesAt cap : Nat) : Market :=
+  ⟨closesAt, cap, none, 0, 0, 0, 0, false, [], fun _ => Pos.empty⟩
 
 /-- The fee of a settled market: 2% of the losing pot. Nothing on a refund. -/
 def fee (m : Market) : Nat :=
@@ -95,9 +100,12 @@ def betPost (m : Market) (u : Nat) (side : Side) (amt : Nat) : Market :=
     bettors := if u ∈ m.bettors then m.bettors else u :: m.bettors
     pos := m.setPos u (addStake (m.pos u) side amt) }
 
-/-- Bet `amt` lamports on `side`: only while open, before `closesAt`, and while the chain can't settle it yet. -/
+/-- Bet `amt` lamports on `side`: only while open, before `closesAt`, while the chain can't settle it yet, at
+least `minBet`, and only while both pots together stay within the market's cap. -/
 def bet (m : Market) (u : Nat) (side : Side) (amt now : Nat) (r : Reading) : Option Market :=
-  if m.outcome = none ∧ now < m.closesAt ∧ r = .wait ∧ 0 < amt then some (m.betPost u side amt) else none
+  if m.outcome = none ∧ now < m.closesAt ∧ r = .wait ∧ minBet ≤ amt ∧ m.yesPot + m.noPot + amt ≤ m.cap then
+    some (m.betPost u side amt)
+  else none
 
 /-- The outcome a reading gives: a one-sided market always refunds. -/
 def outcomeOf (m : Market) (r : Reading) : Outcome :=

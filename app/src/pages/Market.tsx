@@ -5,15 +5,18 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useRef, useState } from 'react'
 import { Link } from 'wouter'
 import {
-  PRICE_GRACE,
-  PRICE_WINDOW,
+  GRACE,
+  MIN_BET,
   betIx,
   claimIx,
   newPositionIx,
   payoutOf,
   quote,
+  connection,
   settleIx,
   sweepIx,
+  thresholdTick,
+  tickToUsd,
   type Position,
 } from '../lib/chain'
 import { phaseOf, settleSubject, useMarket, useNow, usePositions, type MarketView } from '../lib/data'
@@ -141,9 +144,9 @@ function Facts({ v, now }: { v: MarketView; now: number }) {
     rows.push({ k: 'Must keep', v: units(m.threshold, dec) })
   }
   if (m.kind === 'price') {
-    rows.push({ k: 'SOL now', v: subject.pyth ? usd(subject.pyth.price) : '…' })
-    rows.push({ k: 'YES if above', v: usd(m.threshold) })
-    rows.push({ k: 'Checked at', v: when(m.deadline) })
+    rows.push({ k: 'SOL, last 10 min', v: subject.avg ? usd(subject.avg) : '…' })
+    rows.push({ k: 'YES if average above', v: usd(tickToUsd(thresholdTick(m)), 4) })
+    rows.push({ k: 'Averaged over', v: `10 min before ${when(m.deadline)}` })
   }
   if (m.kind === 'pump' || m.kind === 'dbc') {
     rows.push({ k: 'Venue', v: m.kind === 'pump' ? 'pump.fun' : 'Meteora' })
@@ -155,7 +158,7 @@ function Facts({ v, now }: { v: MarketView; now: number }) {
     k: 'Reads',
     v: (
       <a href={explorer(settleSubject(m).toBase58())} target="_blank" rel="noreferrer" className="num inline-flex items-center gap-1 transition-colors hover:text-accent">
-        {m.kind === 'price' ? 'Pyth' : settleSubject(m).toBase58().slice(0, 6) + '…'}
+        {m.kind === 'price' ? 'Raydium SOL/USDC' : settleSubject(m).toBase58().slice(0, 6) + '…'}
         <ArrowUpRight size={12} />
       </a>
     ),
@@ -202,6 +205,10 @@ function BetPanel({ v, positions, onDone }: { v: MarketView; positions: Position
   const total = (lamports ?? 0n) + already
   const mult = total > 0n ? Number((back * 1000n) / total) / 1000 : 0
   const tooMuch = bal.data !== undefined && lamports !== null && lamports + 3_000_000n > bal.data
+  const room = v.m.cap > v.m.yes + v.m.no ? v.m.cap - v.m.yes - v.m.no : 0n
+  const tooSmall = lamports !== null && lamports > 0n && lamports < MIN_BET
+  const overCap = lamports !== null && lamports > room
+  const blocked = tooMuch || tooSmall || overCap
 
   const submit = async () => {
     if (!wallet.publicKey) return openWalletModal()
@@ -279,13 +286,24 @@ function BetPanel({ v, positions, onDone }: { v: MarketView; positions: Position
           className="w-full"
           onClick={submit}
           busy={busy}
-          disabled={wallet.publicKey ? !lamports || lamports <= 0n || tooMuch : false}
+          disabled={wallet.publicKey ? !lamports || lamports <= 0n || blocked : false}
         >
-          {!wallet.publicKey ? 'Connect to bet' : tooMuch ? 'Not enough SOL' : `Bet ${side.toUpperCase()}`}
+          {!wallet.publicKey
+            ? 'Connect to bet'
+            : tooSmall
+              ? 'The smallest bet is 0.01 SOL'
+              : overCap
+                ? `This market has room for ${sol(room, 4)} SOL more`
+                : tooMuch
+                  ? 'Not enough SOL'
+                  : `Bet ${side.toUpperCase()}`}
         </Button>
         <Burst key={burst} active={burst > 0} color={side === 'yes' ? 'var(--yes)' : 'var(--no)'} />
       </div>
-      <p className="mt-3 text-center text-xs text-dim">The odds move as others bet. Payout is set when the market settles.</p>
+      <p className="mt-3 text-center text-xs text-dim">
+        The odds move as others bet. Payout is set when the market settles. A new position also locks about 0.0016 SOL of
+        rent with your bet.
+      </p>
     </Panel>
   )
 }
@@ -301,7 +319,12 @@ function SettlePanel({ v, onDone }: { v: MarketView; onDone: () => void }) {
     const ok = await run({
       label: 'Settling',
       done: 'Market settled',
-      build: async () => ({ ixs: result === 'refund' ? [settleIx(v.m, settleSubject(v.m))] : [settleIx(v.m, settleSubject(v.m)), sweepIx(v.m)] }),
+      build: async () => {
+        // a price market names the two Raydium snapshots that bound its average, read fresh
+        const a = v.m.kind === 'price' ? await connection.getAccountInfo(settleSubject(v.m)) : null
+        const s = settleIx(v.m, settleSubject(v.m), a ? new Uint8Array(a.data) : undefined)
+        return { ixs: result === 'refund' ? [s] : [s, sweepIx(v.m)] }
+      },
     })
     if (ok) onDone()
   }
@@ -337,13 +360,11 @@ function WaitingPanel({ v, now }: { v: MarketView; now: number }) {
       <p className="mt-1 text-sm text-muted">
         {v.m.kind === 'price'
           ? now < v.m.deadline
-            ? `SOL's price is checked in ${timeLeft(v.m.deadline, now)}.`
-            : now < v.m.deadline + PRICE_WINDOW
-              ? 'Waiting for Pyth\'s next price.'
-              : `Pyth's price came too late. Everyone can be refunded in ${timeLeft(v.m.deadline + PRICE_GRACE, now)}.`
+            ? `SOL's 10-minute average is taken at the deadline, in ${timeLeft(v.m.deadline, now)}.`
+            : `Waiting for Raydium's next snapshot after the deadline, usually under a minute. If the market isn't settled within about 40 minutes, the snapshots roll over and everyone can be refunded in ${timeLeft(v.m.deadline + GRACE, now)}.`
           : now < v.m.deadline
             ? `The result is read at the deadline, in ${timeLeft(v.m.deadline, now)}.`
-            : 'Waiting for the result.'}
+            : `Waiting for the result. If none comes, everyone can be refunded in ${timeLeft(v.m.deadline + GRACE, now)}.`}
       </p>
     </Panel>
   )
@@ -476,4 +497,4 @@ function MarketSkeleton() {
   )
 }
 
-const usd = (x: bigint) => '$' + (Number(x) / 1e8).toLocaleString('en-US', { maximumFractionDigits: 2 })
+const usd = (x: number, digits = 2) => '$' + x.toLocaleString('en-US', { maximumFractionDigits: digits })

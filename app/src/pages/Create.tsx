@@ -5,10 +5,17 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'wouter'
 import {
+  MIN_BET,
+  MIN_GAP,
   PUMP,
-  PYTH_SOL,
+  RAYDIUM_OBS,
+  AVG_WINDOW,
+  MAX_TICK,
+  recentAverage,
+  tickToUsd,
+  usdToTick,
   ata,
-  decodePyth,
+  decodeObs,
   betIx,
   connection,
   createMarketIxs,
@@ -83,17 +90,18 @@ export function Create() {
   const [amountText, setAmountText] = useState('')
   const [span, setSpan] = useState(86400)
   const [side, setSide] = useState<'yes' | 'no'>('yes')
-  const [stake, setStake] = useState('0.1')
+  // The opener doesn't bet by default: whoever opens a market shouldn't hold a side unless they choose to.
+  const [stake, setStake] = useState('0')
+  const [capText, setCapText] = useState('25')
   const [spot, setSpot] = useState<number | null>(null)
   const [priceText, setPriceText] = useState('')
 
-  // SOL's price now, from the same Pyth account the market settles from.
+  // SOL's 10-minute average now, from the same Raydium snapshots the market settles from.
   useEffect(() => {
     if (kind !== 'price') return
-    connection.getAccountInfo(PYTH_SOL).then((a) => {
-      const px = decodePyth(a ? new Uint8Array(a.data) : undefined)
-      if (!px) return
-      const n = Number(px.price) / 1e8
+    connection.getAccountInfo(RAYDIUM_OBS).then((a) => {
+      const n = recentAverage(decodeObs(a ? new Uint8Array(a.data) : undefined))
+      if (n === null) return
       setSpot(n)
       setPriceText((t) => t || String(Math.round(n)))
     })
@@ -161,22 +169,33 @@ export function Create() {
   // Sensible defaults once the token is known.
   useEffect(() => {
     if (!res) return
-    if (kind === 'burn') setAmountText(compact(Number((res.supply * 99n) / 100n) / 10 ** res.decimals).toString())
+    // a 5% burn by default: a threshold one holder can cross cheaply makes the market theirs to decide
+    if (kind === 'burn') setAmountText(compact(Number((res.supply * 95n) / 100n) / 10 ** res.decimals).toString())
   }, [res, kind])
   useEffect(() => {
     if (res && kind === 'holds' && bal !== null && bal > 0n) setAmountText(compact(Number(bal) / 10 ** res.decimals))
   }, [bal, res, kind])
 
-  const threshold = kind === 'price' ? parseUnits(priceText.replace('$', ''), 8) : res ? parseAmount(amountText, res.decimals) : null
+  // a price market stores the Raydium tick nearest the price (an i64); the market shows that tick's exact price
+  const priceUsd = Number(priceText.replace('$', ''))
+  const tick = kind === 'price' && priceUsd > 0 ? usdToTick(priceUsd) : null
+  const threshold = kind === 'price'
+    ? (tick === null ? null : BigInt.asUintN(64, BigInt(tick)))
+    : res ? parseAmount(amountText, res.decimals) : null
   const deadline = Math.floor(Date.now() / 1000) + span
-  // Price markets stop taking bets before the check: half the span, at most an hour.
-  const closes = kind === 'price' ? deadline - Math.min(3600, span / 2) : deadline
+  // Bets close before the deadline: half the span, at most an hour, at least the program's 5 minutes (price markets:
+  // before the 10-minute average starts).
+  const closes = deadline - Math.max(kind === 'price' ? AVG_WINDOW : MIN_GAP, Math.min(3600, Math.floor(span / 2)))
+  const cap = parseSol(capText)
   const mayCreate = canCreate(wallet.publicKey)
   const stakeL = parseSol(stake) ?? 0n
   const ticker = res?.info?.symbol ? '$' + res.info.symbol : res ? short(res.mint.toBase58()) : '$TOKEN'
 
   const problem: string | null = (() => {
-    if (kind === 'price') return !threshold || threshold === 0n ? 'Enter a price.' : null
+    if (!cap || cap < MIN_BET) return 'Set the most the market can hold, at least 0.01 SOL.'
+    if (stakeL > 0n && stakeL < MIN_BET) return 'An opening bet must be at least 0.01 SOL, or 0.'
+    if (stakeL > cap) return 'The opening bet is more than the market can hold.'
+    if (kind === 'price') return tick === null ? 'Enter a price.' : Math.abs(tick) > MAX_TICK ? 'That price is out of range.' : null
     if (!res) return resErr
     if (kind === 'burn') {
       if (res.mintable) return 'This token can still be minted, so its supply could go up.'
@@ -206,20 +225,20 @@ export function Create() {
     let args: CreateArgs
     let subject: PublicKey
     if (kind === 'price') {
-      args = { kind: 'price', closes, deadline, threshold: threshold!, extra: [] }
-      subject = PYTH_SOL
+      args = { kind: 'price', closes, deadline, threshold: threshold!, extra: [], cap: cap! }
+      subject = RAYDIUM_OBS
     } else if (!res) return
     else if (kind === 'burn') {
-      args = { kind: 'burn', closes: deadline, deadline, threshold: threshold!, extra: [res.mint] }
+      args = { kind: 'burn', closes, deadline, threshold: threshold!, extra: [res.mint], cap: cap! }
       subject = res.mint
     } else if (kind === 'holds') {
       const [a, bump] = ata(walletKey!, res.tokenProgram, res.mint)
-      args = { kind: 'holds', closes: deadline, deadline, threshold: threshold!, key: walletKey!, bump, extra: [a, res.mint] }
+      args = { kind: 'holds', closes, deadline, threshold: threshold!, key: walletKey!, bump, extra: [a, res.mint], cap: cap! }
       subject = a
     } else {
       const v = res.venue!
       const k: Kind = v.kind
-      args = { kind: k, closes: deadline, deadline, threshold: 0n, key: v.kind === 'pump' ? res.mint : undefined, bump: v.bump, extra: [v.account] }
+      args = { kind: k, closes, deadline, threshold: 0n, key: v.kind === 'pump' ? res.mint : undefined, bump: v.bump, extra: [v.account], cap: cap! }
       subject = v.account
     }
     const sig = await run({
@@ -299,7 +318,7 @@ export function Create() {
         <AnimatePresence mode="popLayout" initial={false}>
           {kind === 'price' && (
             <motion.div key="p" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}>
-              <Field label="YES if SOL is above" htmlFor="price">
+              <Field label="YES if SOL's 10-minute average is above" htmlFor="price">
                 <div className="flex items-center rounded-[12px] bg-surface px-4 ring-1 ring-line transition-shadow focus-within:ring-line-strong">
                   <span className="num text-xl text-muted">$</span>
                   <input
@@ -313,7 +332,9 @@ export function Create() {
                 </div>
                 {spot !== null && (
                   <p className="mt-2 text-sm text-muted">
-                    SOL is ${spot.toLocaleString('en-US', { maximumFractionDigits: 2 })} now. Pyth's price at the deadline decides.
+                    SOL averaged ${spot.toLocaleString('en-US', { maximumFractionDigits: 2 })} over the last 10 minutes.
+                    SOL's average over the 10 minutes before the deadline, on Raydium's SOL/USDC pool, decides.
+                    {tick !== null && Math.abs(tick) <= MAX_TICK && ` Exact line: $${tickToUsd(tick).toFixed(4)}.`}
                   </p>
                 )}
               </Field>
@@ -341,7 +362,7 @@ export function Create() {
                   id="amount"
                   value={amountText}
                   onChange={(e) => setAmountText(e.target.value)}
-                  placeholder={kind === 'burn' ? '990M' : '10M'}
+                  placeholder={kind === 'burn' ? '950M' : '10M'}
                   className="num h-14 w-full rounded-[12px] bg-surface px-4 text-xl outline-none ring-1 ring-line transition-shadow placeholder:text-dim focus:ring-line-strong"
                 />
               </Field>
@@ -360,8 +381,19 @@ export function Create() {
           </div>
           <p className="mt-2 text-sm text-muted">
             {when(deadline)}
-            {kind === 'price' && <span className="text-dim"> · bets close {when(closes)}</span>}
+            <span className="text-dim"> · bets close {when(closes)}</span>
           </p>
+        </Field>
+
+        <Field label="Most the market can hold (SOL)" htmlFor="cap">
+          <input
+            id="cap"
+            value={capText}
+            onChange={(e) => setCapText(e.target.value)}
+            placeholder="25"
+            className="num h-14 w-full rounded-[12px] bg-surface px-4 text-xl outline-none ring-1 ring-line transition-shadow placeholder:text-dim focus:ring-line-strong"
+          />
+          <p className="mt-2 text-sm text-muted">Both sides together. Keep it below what it would cost to force the result.</p>
         </Field>
       </div>
 
@@ -386,7 +418,7 @@ export function Create() {
             )}
             {kind === 'price' && (
               <>
-                Will <b className="font-semibold text-accent">SOL</b> be above <span className="text-text">${priceText || '…'}</span>?
+                Will <b className="font-semibold text-accent">SOL</b> average above <span className="text-text">${priceText || '…'}</span>?
               </>
             )}
             {kind === 'grad' && (
