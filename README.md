@@ -130,25 +130,23 @@ tested, not proven, and as with every lean-svm program today, so is the compiled
 
 ## On mainnet
 
-**The deployed program is the previous version.** This code (sha256 `71ebec30…` for `build/decide.so`) fixes
-settlement timing, which the deployed version reads at settle time rather than at T, and settles SOL price markets
-from Raydium instead of Pyth; it goes live with the next upgrade. No markets have been opened on the deployed
-version.
+This code is live: upgraded on 2026-12-09 (slot 479,355,268). It reads each market's data as of T and settles SOL
+price markets from Raydium's 10-minute average. No markets were opened on the earlier version.
 
 | | |
 |---|---|
 | Program | `Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER` |
 | Fee treasury (set in the program) | `GPNMQfA6yTsoH5CeS8NijgqqkQYJG5pCk8Re3Eiv91bp` |
 | Upgrade authority | `GU7bRhVZc8fXKjcP45mj3h3RkfkuSsxtwZrrTvj6wHzY`, kept for now to fix early bugs; the plan is to make the program immutable |
-| sha256 of the deployed program | `c5a9d676fd556672525b3693a696f8bba34b04f1f64d9373b9eead481bc0ff05` (the first 13,352 bytes of the program account; the rest is zero padding) |
+| sha256 of the deployed program | `71ebec30fb89f4ce942b6cd2b8c045317e04c5986eb2312ead12f849758f3a13` (the first 15,776 bytes of the program account; the rest is zero padding) |
 
 lean-svm builds are byte-for-byte reproducible, so you can check the program on chain is this code:
 
 ```sh
 lake exe lean-svm build Program Program.entrypoint -o build/decide.so
 solana program dump -um Dec98AGjEXaf6cCYiF88MbvoNZVXQ7tXY6M4yjD2i6ER onchain.so
-shasum -a 256 build/decide.so                                # c5a9d676…
-head -c $(wc -c < build/decide.so) onchain.so | shasum -a 256 # c5a9d676…
+shasum -a 256 build/decide.so                                # 71ebec30…
+head -c $(wc -c < build/decide.so) onchain.so | shasum -a 256 # 71ebec30…
 ```
 
 ## Honest limits
