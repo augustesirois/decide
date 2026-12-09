@@ -4,6 +4,7 @@ import { useWallet } from '@solana/wallet-adapter-react'
 import { Link, useLocation } from 'wouter'
 import { canCreate } from '../lib/data'
 import { Mark, spring } from './ui'
+import { LiquidLogo } from './LiquidLogo'
 import { WalletButton } from './Wallet'
 
 const LINKS = [
@@ -19,8 +20,13 @@ export function Nav() {
     <header className="sticky top-0 z-30 bg-bg/80 backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-2 px-4 sm:gap-6 sm:px-6">
         <Link href="/" className="flex items-center gap-2 pr-2">
-          <Mark />
-          <span className="hidden text-[17px] font-semibold tracking-[-0.03em] sm:inline">decide</span>
+          {/* phones: the plain mark (the header is tight there); wider screens: the logo in liquid metal */}
+          <span className="sm:hidden">
+            <Mark />
+          </span>
+          <span className="hidden sm:block">
+            <LiquidLogo />
+          </span>
         </Link>
         <nav className="flex items-center gap-1">
           {LINKS.map((l) => (
